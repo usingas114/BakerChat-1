@@ -121,4 +121,4 @@ A: 这是误报（False Positive），原因如下：
 本项目基于原作者 [NCreeper233/endfield-baker-chat](https://github.com/NCreeper233/endfield-baker-chat) 的前端资源构建。
 
 C++ 本地版源码："工作目录\BakerChat\src"目录下
-前端资源版权归属原作者哔哩哔哩UP主@Nuclear_Creeper（NCreeper233/endfield-baker-chat）所有。
+前端资源源码版权归属原作者哔哩哔哩UP主@Nuclear_Creeper（NCreeper233/endfield-baker-chat）所有。
