@@ -76,7 +76,8 @@ static std::string json_get_history(const std::string& body) {
 
 // ---------- 读取角色提示词 ----------
 static std::string load_character_prompt(const std::string& base,
-    const std::string& character) {
+    const std::string& character,
+    bool is_group = false) { // ⭐ 新增参数：是否为群聊模式
     std::string system_prompt;
 
     // 1. prompts\{角色中文名}.md
@@ -119,9 +120,17 @@ static std::string load_character_prompt(const std::string& base,
         std::cout << "[Prompt] 已追加 _rules.txt (" << rf.size() << " 字节)" << std::endl;
     }
 
+    // ⭐ 5. 追加群聊模式规则（如果是群聊）
+    if (is_group) {
+        system_prompt += "\n\n[系统特别提示：你现在处于一个多人群聊中。群里有多个角色和用户（User）。\n"
+            "1. 请注意查看历史记录，分辨是哪个角色在说话。\n"
+            "2. 你的回复请自然地参与讨论，不要长篇大论，像发微信一样简短。\n"
+            "3. 请直接输出你的回复内容，不要说“（" + character + "）：”这种前缀，前端会自动加上你的名字。]";
+        std::cout << "[Prompt] 💬 已注入群聊模式规则" << std::endl;
+    }
+
     return system_prompt;
 }
-
 int main() {
     //system("pacong.exe");
     SetConsoleOutputCP(CP_UTF8);
@@ -156,10 +165,18 @@ int main() {
 
         std::string user_msg = json_get_str(body, "message");
         if (user_msg.empty()) user_msg = json_get_str(body, "content");
+
         std::string character = json_get_str(body, "character");
         std::cout << "[Chat] 角色: " << (character.empty() ? "(未指定)" : character) << std::endl;
 
-        std::string system_prompt = load_character_prompt(base, character);
+        // ⭐ 检查是否为群聊模式
+        bool is_group = body.find("\"is_group\":true") != std::string::npos;
+        if (is_group) {
+            std::cout << "[Chat] 💬 群聊模式已激活" << std::endl;
+        }
+
+        // ⭐ 将 is_group 传入提示词加载函数
+        std::string system_prompt = load_character_prompt(base, character, is_group);
 
         std::string messages = "[";
         messages += "{\"role\":\"system\",\"content\":\"" + json_escape(system_prompt) + "\"}";
@@ -175,18 +192,24 @@ int main() {
             }
         }
 
+        // 把当前用户的输入追加到最后
         messages += ",{\"role\":\"user\",\"content\":\"" + json_escape(user_msg) + "\"}]";
 
         std::string err;
-        std::string reply = call_agnes(messages, cfg.api_key, cfg.region, cfg.model, err);
+        // ⭐ 使用多厂商支持的统一调用接口
+        std::string reply = call_llm(messages, cfg.api_key, cfg.provider,
+            cfg.base_url, cfg.region, cfg.model, err);
+
         if (!err.empty()) {
-            std::cout << "[Chat] ❌ Agnes 错误: " << err << std::endl;
+            std::cout << "[Chat] ❌ API 错误: " << err << std::endl;
             return "{\"reply\":\"❌ " + json_escape(err) + "\",\"mood\":null}";
         }
+
         std::cout << "[Chat] ✅ 回复: " << reply.substr(0, 120) << std::endl;
+
+        // 返回标准 JSON 格式
         return "{\"reply\":\"" + json_escape(reply) + "\",\"mood\":null}";
         });
-
     if (!server.start()) {
         std::cerr << "[Main] HTTP 服务启动失败" << std::endl;
         system("pause");

@@ -1,11 +1,20 @@
 @echo off
 chcp 65001 >nul
+setlocal
 echo ========================================
 echo  BakerChat 打包脚本
 echo ========================================
 
-set DIST=D:\c++项目\BakerChat\dist
-set OUT=D:\c++项目\BakerChat\BakerChat-release
+rem 以脚本所在目录为根目录，避免硬编码盘符
+set "ROOT=%~dp0"
+set "DIST=%ROOT%dist"
+set "OUT=%ROOT%BakerChat-release"
+
+if not exist "%DIST%\BakerChat.exe" (
+    echo [错误] 未找到 "%DIST%\BakerChat.exe"，请先编译 Release 配置。
+    pause
+    exit /b 1
+)
 
 echo.
 echo [1/5] 清理旧包...
@@ -14,9 +23,9 @@ mkdir "%OUT%\BakerChat"
 
 echo.
 echo [2/5] 复制文件...
-xcopy /E /I /Y "%DIST%\BakerChat.exe" "%OUT%\BakerChat\"
-xcopy /E /I /Y "%DIST%\web" "%OUT%\BakerChat\web\"
-xcopy /E /I /Y "%DIST%\prompts" "%OUT%\BakerChat\prompts\"
+xcopy /E /I /Y "%DIST%\BakerChat.exe" "%OUT%\BakerChat\" >nul
+xcopy /E /I /Y "%DIST%\web" "%OUT%\BakerChat\web\" >nul
+xcopy /E /I /Y "%DIST%\prompts" "%OUT%\BakerChat\prompts\" >nul
 
 echo.
 echo [3/5] 清理不需要的文件...
@@ -26,11 +35,11 @@ rmdir /S /Q "%OUT%\BakerChat\config" 2>nul
 
 echo.
 echo [4/5] 复制 README...
-copy /Y "%DIST%\README.md" "%OUT%\BakerChat\" 2>nul
+copy /Y "%ROOT%README.md" "%OUT%\BakerChat\" >nul
 
 echo.
 echo [5/5] 打包 zip...
-powershell -Command "Compress-Archive -Path '%OUT%\BakerChat' -DestinationPath '%OUT%\BakerChat.zip' -Force"
+powershell -NoProfile -Command "Compress-Archive -Path '%OUT%\BakerChat' -DestinationPath '%OUT%\BakerChat.zip' -Force"
 
 echo.
 echo ========================================

@@ -1,7 +1,8 @@
-﻿#include "http_server.h"
+#include "http_server.h"
 #include "utils.h"
 #include "config.h"
 #include "agnes.h"
+#include "models.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iostream>
@@ -89,6 +90,29 @@ static std::string json_get_str(const std::string& j, const std::string& key) {
         out += c;
     }
     return out;
+}
+
+// 把各厂商的模型清单序列化成 JSON，供 /setup 页面填充模型建议
+static std::string build_models_json() {
+    static const char* providers[] = {
+        "agnes", "deepseek", "kimi", "siliconflow", "dashscope", "custom"
+    };
+    std::ostringstream o;
+    o << "{";
+    for (size_t i = 0; i < sizeof(providers) / sizeof(providers[0]); i++) {
+        const std::string p = providers[i];
+        auto models = get_provider_models(p);
+        if (i) o << ",";
+        o << "\"" << p << "\":{\"default\":\"" << json_escape(default_model_for(p))
+          << "\",\"models\":[";
+        for (size_t k = 0; k < models.size(); k++) {
+            if (k) o << ",";
+            o << "\"" << json_escape(models[k]) << "\"";
+        }
+        o << "]}";
+    }
+    o << "}";
+    return o.str();
 }
 
 // ===================== 构造器 =====================
@@ -183,7 +207,7 @@ static const char* SETUP_HTML = R"HTML(<!doctype html>
   *{box-sizing:border-box}
   body{background:#141413;color:#e8e8e8;font-family:"HarmonyOS Sans SC",system-ui,-apple-system,sans-serif;
        display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;padding:24px}
-  .box{background:#1c1c1e;padding:40px;border-radius:14px;width:460px;max-width:100%;
+  .box{background:#1c1c1e;padding:40px;border-radius:14px;width:480px;max-width:100%;
        box-shadow:0 8px 40px rgba(0,0,0,.5);border:1px solid #2a2a2c}
   h1{font-size:22px;margin:0 0 8px;color:#f7ff48;letter-spacing:.5px}
   .sub{font-size:13px;color:#888;margin-bottom:28px}
@@ -203,6 +227,7 @@ static const char* SETUP_HTML = R"HTML(<!doctype html>
         padding-top:16px;border-top:1px solid #2a2a2c}
   .hint a{color:#f7ff48;text-decoration:none}
   .hint a:hover{text-decoration:underline}
+  .hidden{display:none}
 </style>
 </head>
 <body>
@@ -210,51 +235,134 @@ static const char* SETUP_HTML = R"HTML(<!doctype html>
   <h1>//BAKER/</h1>
   <div class="sub">首次使用配置 · 本地加密存储</div>
 
-  <label>API 密钥</label>
-  <input id="key" type="password" placeholder="sk-..." autocomplete="off" spellcheck="false">
+  <label>服务商</label>
+  <select id="provider" onchange="onProviderChange()">
+    <option value="agnes">Agnes（默认）</option>
+    <option value="deepseek">DeepSeek</option>
+    <option value="kimi">Kimi (Moonshot)</option>
+    <option value="siliconflow">硅基流动</option>
+    <option value="dashscope">通义千问（DashScope）</option>
+    <option value="custom">自定义（OpenAI 兼容）</option>
+  </select>
 
-  <label>服务区</label>
+  <label id="regionLabel">服务区</label>
   <select id="region">
     <option value="cn">.cn 国区（api.agnes-ai.cn）</option>
     <option value="com">.com 国际区（api.agnes-ai.com）</option>
   </select>
 
+  <label id="baseUrlLabel" class="hidden">Base URL</label>
+  <input id="base_url" type="text" class="hidden"
+         placeholder="https://api.example.com/v1" autocomplete="off" spellcheck="false">
+
+  <label>API 密钥</label>
+  <input id="key" type="password" placeholder="sk-..." autocomplete="off" spellcheck="false">
+
   <label>模型</label>
-  <select id="model">
-    <option value="agnes-2.5-flash">agnes-2.5-flash（推荐）</option>
-    <option value="agnes-2.5-pro">agnes-2.5-pro</option>
-    <option value="agnes-3.0-flash">agnes-3.0-flash</option>
-    <option value="agnes-2.0-flash">agnes-2.0-flash</option>
-  </select>
+  <input id="model" type="text" list="modelList" placeholder="模型 ID"
+         autocomplete="off" spellcheck="false">
+  <datalist id="modelList"></datalist>
 
   <button id="btn" onclick="save()">验证并保存</button>
   <div id="msg"></div>
 
   <div class="hint">
     密钥将加密保存在 <code>config/settings.dat</code>，不会上传到任何服务器。<br>
-    获取密钥：<a href="https://api.agnes-ai.cn/" target="_blank">api.agnes-ai.cn</a>
+    <span id="hintText">获取密钥：<a href="https://api.agnes-ai.cn/" target="_blank">api.agnes-ai.cn</a></span>
   </div>
 </div>
 <script>
-async function save(){
+// 每个服务商的提示文案
+const HINTS = {
+  agnes:       '获取密钥：<a href="https://api.agnes-ai.cn/" target="_blank">api.agnes-ai.cn</a>',
+  deepseek:    '获取密钥：<a href="https://platform.deepseek.com/" target="_blank">platform.deepseek.com</a>',
+  kimi:        '获取密钥：<a href="https://platform.kimi.com/" target="_blank">platform.kimi.com</a>',
+  siliconflow: '获取密钥：<a href="https://cloud.siliconflow.cn/" target="_blank">cloud.siliconflow.cn</a>',
+  dashscope:   '获取密钥：<a href="https://bailian.console.aliyun.com/" target="_blank">阿里云百炼控制台</a>',
+  custom:      '任意兼容 OpenAI Chat Completions 的端点，Base URL 填到 <code>/v1</code> 这一层。'
+};
+
+// 模型清单由后端 /setup/models 提供，与调用侧共用同一份数据
+let CATALOG = {};
+
+function catalogOf(p) {
+  return CATALOG[p] || { default: '', models: [] };
+}
+
+function onProviderChange() {
+  const p = document.getElementById('provider').value;
+  const isAgnes = (p === 'agnes');
+  const isCustom = (p === 'custom');
+
+  // 服务区只对 Agnes 有效
+  document.getElementById('regionLabel').classList.toggle('hidden', !isAgnes);
+  document.getElementById('region').classList.toggle('hidden', !isAgnes);
+
+  // Base URL 只对自定义模式显示
+  document.getElementById('baseUrlLabel').classList.toggle('hidden', !isCustom);
+  document.getElementById('base_url').classList.toggle('hidden', !isCustom);
+
+  // 用该厂商支持的模型填充建议列表，并给出默认模型
+  const info = catalogOf(p);
+  const list = document.getElementById('modelList');
+  list.innerHTML = '';
+  (info.models || []).forEach(m => {
+    const o = document.createElement('option');
+    o.value = m;
+    list.appendChild(o);
+  });
+
+  const input = document.getElementById('model');
+  input.value = info.default || '';
+  input.placeholder = isCustom ? '填写厂商支持的模型 ID' : '模型 ID';
+
+  // 提示文案
+  document.getElementById('hintText').innerHTML = HINTS[p] || '';
+}
+
+async function loadCatalog() {
+  try {
+    const r = await fetch('/setup/models', { cache: 'no-store' });
+    if (r.ok) CATALOG = await r.json();
+  } catch (e) {
+    console.warn('[Setup] 模型列表加载失败，可手动填写模型 ID', e);
+  }
+  onProviderChange();
+}
+
+async function save() {
   const key = document.getElementById('key').value.trim();
+  const provider = document.getElementById('provider').value;
   const region = document.getElementById('region').value;
-  const model = document.getElementById('model').value;
+  const base_url = document.getElementById('base_url').value.trim();
+  const model = document.getElementById('model').value.trim();
   const msg = document.getElementById('msg');
   const btn = document.getElementById('btn');
 
-  if (!key) { msg.className='err'; msg.textContent='❌ 请输入 API 密钥'; return; }
+  if (!key) { msg.className = 'err'; msg.textContent = '❌ 请输入 API 密钥'; return; }
+  if (provider === 'custom' && !base_url) {
+    msg.className = 'err'; msg.textContent = '❌ 自定义模式必须填写 Base URL'; return;
+  }
+  if (provider === 'custom' && !model) {
+    msg.className = 'err'; msg.textContent = '❌ 自定义模式必须填写模型 ID'; return;
+  }
 
   btn.disabled = true;
   btn.textContent = '正在验证…';
   msg.className = 'info';
-  msg.textContent = '正在连接 Agnes 服务器…';
+  msg.textContent = '正在连接 ' + provider + ' 服务器…';
 
   try {
     const r = await fetch('/setup/save', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({api_key:key, region:region, model:model})
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        api_key: key,
+        provider: provider,
+        base_url: base_url,
+        region: region,
+        model: model
+      })
     });
     const j = await r.json();
     if (j.ok) {
@@ -267,13 +375,16 @@ async function save(){
       btn.disabled = false;
       btn.textContent = '验证并保存';
     }
-  } catch(e) {
+  } catch (e) {
     msg.className = 'err';
     msg.textContent = '❌ 网络错误: ' + e.message;
     btn.disabled = false;
     btn.textContent = '验证并保存';
   }
 }
+
+// 页面初始化
+loadCatalog();
 </script>
 </body>
 </html>)HTML";
@@ -330,21 +441,30 @@ void HttpServer::handle_client(unsigned long long fd) {
         content_type = "application/json; charset=utf-8";
 
         std::string key = json_get_str(body, "api_key");
+        std::string provider = json_get_str(body, "provider");
+        std::string base_url = json_get_str(body, "base_url");
         std::string region = json_get_str(body, "region");
         std::string model = json_get_str(body, "model");
-        if (region.empty()) region = "cn";
-        if (model.empty())  model = "agnes-2.5-flash";
 
-        log_http("POST /setup/save  (region=" + region + ", model=" + model + ")");
+        provider = normalize_provider(provider);
+        if (region.empty()) region = "cn";
+        if (model.empty())  model = default_model_for(provider);   // 按所选厂商补默认模型
+
+        log_http("POST /setup/save  (provider=" + provider + ", model=" + model + ")");
 
         if (key.empty()) {
             resp_body = "{\"ok\":false,\"error\":\"密钥为空\"}";
         }
+        else if (model.empty()) {
+            resp_body = "{\"ok\":false,\"error\":\"请填写模型名称\"}";
+        }
         else {
             std::string err;
-            if (test_agnes_key(key, region, err)) {
+            if (test_llm_key(key, provider, base_url, region, model, err)) {
                 Config c;
                 c.api_key = key;
+                c.provider = provider;
+                c.base_url = base_url;
                 c.region = region;
                 c.model = model;
                 if (save_config(c)) {
@@ -382,6 +502,11 @@ void HttpServer::handle_client(unsigned long long fd) {
     else if (method == "GET" && path == "/setup") {
         resp_body = SETUP_HTML;
         content_type = "text/html; charset=utf-8";
+    }
+    // ---------- /setup/models (GET) ----------
+    else if (method == "GET" && path == "/setup/models") {
+        resp_body = build_models_json();
+        content_type = "application/json; charset=utf-8";
     }
     // ---------- 静态文件 (GET) ----------
     else if (method == "GET") {

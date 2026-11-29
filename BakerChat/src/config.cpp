@@ -1,4 +1,5 @@
-﻿#include "config.h"
+#include "config.h"
+#include "models.h"
 #include "utils.h"
 #include <windows.h>
 #include <bcrypt.h>
@@ -28,7 +29,7 @@ static std::vector<unsigned char> sha256(const std::vector<unsigned char>& data)
     return hash;
 }
 
-// ---------- keystream（SHA256 派生） ----------
+// ---------- keystream ----------
 static std::vector<unsigned char> make_keystream(size_t len) {
     std::vector<unsigned char> seed_in(PASSPHRASE.begin(), PASSPHRASE.end());
     seed_in.insert(seed_in.end(), SALT.begin(), SALT.end());
@@ -150,7 +151,6 @@ std::string get_config_path() {
     std::string base = get_exe_dir();
     std::string dir = base + "\\config";
 
-    // 用宽字符 API 创建目录（支持中文路径）
     int wlen = MultiByteToWideChar(CP_UTF8, 0, dir.c_str(), -1, nullptr, 0);
     if (wlen > 0) {
         std::wstring wdir(wlen, L'\0');
@@ -191,9 +191,14 @@ bool load_config(Config& out) {
     }
 
     out.api_key = json_get_str(json, "api_key");
+    out.provider = json_get_str(json, "provider");
+    out.base_url = json_get_str(json, "base_url");
     out.region = json_get_str(json, "region");
     out.model = json_get_str(json, "model");
-    if (out.model.empty())  out.model = "agnes-2.5-flash";
+
+    // 兼容旧配置：没有 provider 字段时默认 agnes；没有 model 时按厂商补默认
+    out.provider = normalize_provider(out.provider);
+    if (out.model.empty())  out.model = default_model_for(out.provider);
     if (out.region.empty()) out.region = "cn";
 
     return !out.api_key.empty();
@@ -203,11 +208,16 @@ bool save_config(const Config& c) {
     std::string path = get_config_path();
     std::cout << "[Config] 保存到: " << path << std::endl;
 
+    std::string provider = normalize_provider(c.provider);
+    std::string model = c.model.empty() ? default_model_for(provider) : c.model;
+
     std::ostringstream ss;
-    ss << "{\"v\":1,"
+    ss << "{\"v\":2,"
         << "\"api_key\":\"" << json_escape(c.api_key) << "\","
+        << "\"provider\":\"" << json_escape(provider) << "\","
+        << "\"base_url\":\"" << json_escape(c.base_url) << "\","
         << "\"region\":\"" << json_escape(c.region) << "\","
-        << "\"model\":\"" << json_escape(c.model) << "\"}";
+        << "\"model\":\"" << json_escape(model) << "\"}";
     std::string b64 = encrypt_to_base64(ss.str());
     std::cout << "[Config] 加密后长度: " << b64.size() << std::endl;
 
