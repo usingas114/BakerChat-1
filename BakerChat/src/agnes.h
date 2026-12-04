@@ -22,6 +22,18 @@ std::string call_llm(const std::string& messages_json,
     const std::string& model,
     std::string& err_out);
 
+// 带采样参数的非流式调用：max_tokens<=0 表示不传，temperature<0 表示不传。
+// 群聊主持人判定等轻量任务用它（max_tokens=128, temperature=0.2）。
+std::string call_llm_opts(const std::string& messages_json,
+    const std::string& api_key,
+    const std::string& provider,
+    const std::string& base_url,
+    const std::string& region,
+    const std::string& model,
+    int max_tokens,
+    double temperature,
+    std::string& err_out);
+
 // ---------- 流式调用 ----------
 // 增量文本回调：每收到一段增量内容调用一次；抛异常可中止流式读取（例如客户端断开）
 using StreamDelta = std::function<void(const std::string&)>;

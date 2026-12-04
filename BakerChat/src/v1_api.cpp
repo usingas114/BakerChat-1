@@ -16,6 +16,9 @@
 #include <map>
 #include <algorithm>
 #include <stdexcept>
+#include <functional>
+#include <set>
+#include <cctype>
 #include <cstdio>
 #include <ctime>
 
@@ -34,8 +37,17 @@ using nlohmann::json;
 // ===================== 通用工具 =====================
 namespace {
 
-constexpr int kHistoryLimit = 20;       // 每次请求带上的最近消息条数
-constexpr int kMaxMembersPerTurn = 4;   // 群聊一轮里最多让几个角色发言（流式模式）
+constexpr int kHistoryLimit = 20;            // 角色回复带的最近消息条数（不要加大）
+constexpr int kMaxAiRepliesPerTurn = 6;      // 群聊一轮 AI 发言上限（防前端 200 次 /next 烧 token）
+constexpr int kHostWindow = 12;              // 主持人只看最近 12 条消息
+constexpr int kHostMsgChars = 120;           // 主持人视角每条消息截断 120 字
+constexpr int kHostMaxTokens = 128;          // 主持人 max_tokens
+constexpr double kHostTemperature = 0.2;     // 主持人 temperature
+constexpr size_t kHostPromptLimit = 1450;    // 主持人 system 目标上限（字）
+constexpr size_t kHostPromptHardLimit = 1500;
+constexpr size_t kMaxImportConversations = 200;   // 单次 imports 会话上限
+constexpr size_t kMaxImportMessages = 50000;      // 单次 imports 消息上限
+constexpr int kDataVersion = 2;                   // conversations.json schema 版本
 
 // ---------- 时间 ----------
 long long now_ms() {
@@ -127,6 +139,8 @@ struct V1Conv {
     std::string speak_mode;     // weighted / round / smart / assign
     std::string player_role;    // admin / observer / 自定义
     std::vector<std::string> members;   // 群聊成员 slug
+    std::vector<std::string> member_names;  // 可选缓存：成员中文名（响应/迁移用）
+    std::string import_key;             // /imports 幂等去重键（不对外）
     std::vector<V1Msg> messages;
     int next_seq = 0;           // 最后一条消息的 seq（0 表示没有消息）
     long long created_at = 0;
@@ -139,6 +153,86 @@ std::vector<V1Conv> g_convs;
 
 std::string data_file_path() {
     return get_exe_dir() + "\\data\\conversations.json";
+}
+
+std::string data_dir_path() {
+    return get_exe_dir() + "\\data";
+}
+
+std::string data_backup_path() {
+    return data_dir_path() + "\\conversations.v1.bak.json";
+}
+
+// ---------- UTF-8 工具 ----------
+// 按码点截断，避免把中文切成半个字节；返回长度不超过 max_chars 个字符。
+std::string utf8_truncate(const std::string& s, size_t max_chars,
+    const std::string& suffix = "…") {
+    size_t count = 0, i = 0;
+    while (i < s.size() && count < max_chars) {
+        unsigned char c = (unsigned char)s[i];
+        size_t len = 1;
+        if ((c & 0x80) == 0) len = 1;
+        else if ((c & 0xE0) == 0xC0) len = 2;
+        else if ((c & 0xF0) == 0xE0) len = 3;
+        else if ((c & 0xF8) == 0xF0) len = 4;
+        if (i + len > s.size()) len = s.size() - i;
+        i += len;
+        count++;
+    }
+    if (i >= s.size()) return s;
+    return s.substr(0, i) + suffix;
+}
+
+size_t utf8_length(const std::string& s) {
+    size_t count = 0;
+    for (size_t i = 0; i < s.size();) {
+        unsigned char c = (unsigned char)s[i];
+        size_t len = 1;
+        if ((c & 0xE0) == 0xC0) len = 2;
+        else if ((c & 0xF0) == 0xE0) len = 3;
+        else if ((c & 0xF8) == 0xF0) len = 4;
+        if (i + len > s.size()) len = 1;
+        i += len;
+        count++;
+    }
+    return count;
+}
+
+std::string lower_ascii(std::string s) {
+    for (char& c : s) {
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    }
+    return s;
+}
+
+std::string trim_ws(const std::string& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && (unsigned char)s[a] <= ' ') a++;
+    while (b > a && (unsigned char)s[b - 1] <= ' ') b--;
+    return s.substr(a, b - a);
+}
+
+// 把 UTF-8 路径转成宽字符并移动/重命名文件
+bool move_file_utf8(const std::string& from, const std::string& to) {
+    auto u2w = [](const std::string& s) -> std::wstring {
+        int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+        if (n <= 0) return L"";
+        std::wstring w(n - 1, L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &w[0], n);
+        return w;
+    };
+    std::wstring wf = u2w(from), wt = u2w(to);
+    if (wf.empty() || wt.empty()) return false;
+    return MoveFileExW(wf.c_str(), wt.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+}
+
+std::string local_timestamp() {
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    char buf[32] = { 0 };
+    sprintf_s(buf, "%04d%02d%02d-%02d%02d%02d",
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    return buf;
 }
 
 std::string dump_json(const json& j) {
@@ -186,6 +280,151 @@ std::vector<std::string> jstrarr(const json& j, const char* key) {
     return out;
 }
 
+// ---------- schema 归一化 ----------
+std::string normalize_side(const std::string& raw) {
+    std::string s = lower_ascii(trim_ws(raw));
+    if (s == "assistant" || s == "other") return "assistant";
+    return "user";   // mine / user / 缺失 / 未知
+}
+
+std::string normalize_member_slug(const std::string& raw) {
+    std::string s = trim_ws(raw);
+    if (s.empty()) return "";
+    std::string slug = name_to_slug(s);
+    if (!slug.empty()) return slug;
+    return s;   // 已是 slug 或未知角色：原样保留，不丢数据
+}
+
+// 解析并归一化单个会话；dirty=true 表示字段形状需要迁移/重写。
+bool parse_conv_json(const json& cj, V1Conv& c, bool& dirty) {
+    if (!cj.is_object()) return false;
+
+    c.id = trim_ws(jstr(cj, "id"));
+    if (c.id.empty()) { c.id = gen_id("conv"); dirty = true; }
+    c.title = jstr(cj, "title");
+    // 单聊 character_id：中文名归一成 slug（前端按 slug 绑定角色）；未知名字原样保留
+    const std::string raw_character_id = jstr(cj, "character_id");
+    c.character_id = raw_character_id;
+    if (!raw_character_id.empty()) {
+        const std::string slug = name_to_slug(raw_character_id);
+        if (!slug.empty()) {
+            c.character_id = slug;
+            if (slug != raw_character_id) dirty = true;
+        }
+    }
+    c.speak_mode = jstr(cj, "speak_mode", "weighted");
+    c.player_role = jstr(cj, "player_role", "admin");
+    c.import_key = jstr(cj, "import_key");
+    c.created_at = jint64(cj, "created_at", 0);
+    c.last_active_at = jint64(cj, "last_active_at", c.created_at);
+
+    std::string mode = jstr(cj, "mode");
+    if (mode == "group") c.mode = "group";
+    else if (mode == "single") c.mode = "single";
+    else { c.mode.clear(); dirty = true; }
+
+    // members：可能混入中文名，也可能缺失
+    std::set<std::string> seen;
+    if (cj.contains("members")) {
+        if (cj["members"].is_array()) {
+            for (const auto& m : cj["members"]) {
+                if (!m.is_string()) { dirty = true; continue; }
+                std::string raw = m.get<std::string>();
+                std::string slug = normalize_member_slug(raw);
+                if (slug.empty()) { dirty = true; continue; }
+                if (slug != raw) dirty = true;
+                if (seen.insert(slug).second) c.members.push_back(slug);
+            }
+        }
+        else {
+            dirty = true;
+        }
+    }
+    if (cj.contains("member_names") && cj["member_names"].is_array()) {
+        for (const auto& n : cj["member_names"]) {
+            if (n.is_string()) c.member_names.push_back(n.get<std::string>());
+        }
+        if (!c.members.empty() && c.member_names.size() != c.members.size()) dirty = true;
+    }
+    if (c.members.empty() && !c.member_names.empty()) {
+        for (const auto& n : c.member_names) {
+            std::string slug = normalize_member_slug(n);
+            if (!slug.empty() && seen.insert(slug).second) c.members.push_back(slug);
+        }
+        dirty = true;
+    }
+    if (c.member_names.empty()) {
+        for (const auto& slug : c.members) {
+            std::string n = slug_to_name(slug);
+            c.member_names.push_back(n.empty() ? slug : n);
+        }
+    }
+
+    // messages：side 归一、缺 seq/ts 补齐，绝不丢消息
+    const long long base_ts = c.created_at > 0 ? c.created_at : now_ms();
+    int running_seq = 0;
+    int index = 0;
+    if (cj.contains("messages")) {
+        if (cj["messages"].is_array()) {
+            for (const auto& mj : cj["messages"]) {
+                if (!mj.is_object()) { dirty = true; continue; }
+                V1Msg m;
+                int seq = (int)jint64(mj, "seq", 0);
+                if (seq > running_seq) running_seq = seq;
+                else { running_seq += 1; seq = running_seq; dirty = true; }
+                m.seq = seq;
+
+                std::string raw_side = jstr(mj, "side");
+                std::string norm = lower_ascii(trim_ws(raw_side));
+                if (norm != "user" && norm != "assistant" && norm != "mine" && norm != "other") dirty = true;
+                if (norm == "mine" || norm == "other") dirty = true;
+                m.side = normalize_side(raw_side);
+
+                m.text = jstr(mj, "text");
+                m.speaker = jstr(mj, "speaker");
+                m.client_msg_id = jstr(mj, "client_msg_id");
+                m.ts = jint64(mj, "ts", 0);
+                if (m.ts <= 0) { m.ts = base_ts + (long long)index * 1000; dirty = true; }
+                c.messages.push_back(std::move(m));
+                index++;
+            }
+        }
+        else {
+            dirty = true;
+        }
+    }
+
+    // 推断缺失的 mode / title
+    if (c.mode.empty()) {
+        c.mode = (c.members.size() >= 2) ? "group" : "single";
+        dirty = true;
+    }
+    if (c.mode == "single" && c.members.size() >= 2) { c.mode = "group"; dirty = true; }
+    if (c.title.empty()) {
+        if (c.mode == "group") {
+            for (size_t i = 0; i < c.member_names.size(); ++i) {
+                if (i) c.title += "、";
+                c.title += c.member_names[i];
+            }
+        }
+        else {
+            std::string n = slug_to_name(c.character_id);
+            c.title = n.empty() ? c.character_id : n;
+        }
+        if (c.title.empty()) c.title = "会话";
+        dirty = true;
+    }
+
+    c.next_seq = c.messages.empty() ? 0 : c.messages.back().seq + 1;
+    if (c.last_active_at <= 0) {
+        c.last_active_at = c.messages.empty() ? base_ts : c.messages.back().ts;
+    }
+    if (c.created_at <= 0) c.created_at = base_ts;
+    return true;
+}
+
+void save_locked();   // 迁移/修复后写回 v2
+
 void ensure_loaded_locked() {
     if (g_loaded) return;
     g_loaded = true;
@@ -194,56 +433,91 @@ void ensure_loaded_locked() {
     std::string text = read_file(path);
     if (text.empty()) return;
 
+    json root;
+    bool parsed = false;
     try {
-        json j = json::parse(text);
-        if (!j.contains("conversations") || !j["conversations"].is_array()) return;
-        for (const auto& cj : j["conversations"]) {
-            if (!cj.is_object()) continue;
-            V1Conv c;
-            c.id = jstr(cj, "id");
-            if (c.id.empty()) continue;
-            c.title = jstr(cj, "title");
-            c.character_id = jstr(cj, "character_id");
-            c.mode = jstr(cj, "mode", "single");
-            c.speak_mode = jstr(cj, "speak_mode", "weighted");
-            c.player_role = jstr(cj, "player_role", "admin");
-            c.created_at = jint64(cj, "created_at", 0);
-            c.last_active_at = jint64(cj, "last_active_at", c.created_at);
-            if (cj.contains("members") && cj["members"].is_array()) {
-                for (const auto& m : cj["members"]) {
-                    if (m.is_string()) c.members.push_back(m.get<std::string>());
-                }
-            }
-            if (cj.contains("messages") && cj["messages"].is_array()) {
-                for (const auto& mj : cj["messages"]) {
-                    if (!mj.is_object()) continue;
-                    V1Msg m;
-                    m.seq = (int)jint64(mj, "seq", 0);
-                    m.side = jstr(mj, "side", "user");
-                    m.text = jstr(mj, "text");
-                    m.speaker = jstr(mj, "speaker");
-                    m.client_msg_id = jstr(mj, "client_msg_id");
-                    m.ts = jint64(mj, "ts", 0);
-                    if (m.seq > 0) c.messages.push_back(std::move(m));
-                }
-                std::sort(c.messages.begin(), c.messages.end(),
-                    [](const V1Msg& a, const V1Msg& b) { return a.seq < b.seq; });
-            }
-            // next_seq：空会话为 0；否则 = 最新消息 seq + 1（前端用 next_seq-1 算消息条数）
-            c.next_seq = c.messages.empty() ? 0 : c.messages.back().seq + 1;
-            g_convs.push_back(std::move(c));
+        root = json::parse(text);
+        parsed = true;
+    }
+    catch (...) {
+        parsed = false;
+    }
+
+    json arr = json::array();
+    std::string root_key;
+    int version = 0;
+    if (parsed) {
+        if (root.is_array()) {
+            arr = root;
+            root_key = "array";
         }
-        std::cout << "[v1] 已加载 " << g_convs.size() << " 个本地会话: " << path << std::endl;
+        else if (root.is_object()) {
+            version = (int)jint64(root, "version", 0);
+            for (const char* key : { "conversations", "items", "data" }) {
+                if (root.contains(key) && root[key].is_array()) {
+                    arr = root[key];
+                    root_key = key;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (root_key.empty()) {
+        // 文件损坏：重命名留档，以空库启动（不静默覆盖）
+        const std::string corrupt = data_dir_path() + "\\conversations.corrupt-"
+            + local_timestamp() + ".json";
+        bool moved = move_file_utf8(path, corrupt);
+        std::cout << "[v1] ❌ 会话文件损坏（"
+            << (parsed ? "根结构无法识别" : "JSON 解析失败")
+            << "），已重命名为: " << corrupt
+            << (moved ? "" : "（重命名失败，请手工检查）") << std::endl;
+        return;
+    }
+
+    bool dirty = false;
+    try {
+        for (const auto& cj : arr) {
+            V1Conv c;
+            bool d = false;
+            if (parse_conv_json(cj, c, d)) {
+                if (d) dirty = true;
+                g_convs.push_back(std::move(c));
+            }
+            else {
+                dirty = true;   // 非法条目：整体标记迁移，但保留已解析数据
+            }
+        }
     }
     catch (const std::exception& e) {
-        std::cout << "[v1] ⚠️ 会话文件解析失败，按空数据继续: " << e.what() << std::endl;
-        g_convs.clear();
+        std::cout << "[v1] ⚠️ 加载会话时出现异常（已保留已解析部分）: " << e.what() << std::endl;
+        dirty = true;
     }
+
+    size_t total_msgs = 0;
+    for (const auto& c : g_convs) total_msgs += c.messages.size();
+
+    const bool need_migrate = dirty || !parsed || root_key != "conversations"
+        || version < kDataVersion;
+    if (!need_migrate) {
+        std::cout << "[v1] 已加载 " << g_convs.size() << " 个会话 / "
+            << total_msgs << " 条消息（schema v" << version << "）" << std::endl;
+        return;
+    }
+
+    // 迁移前先备份 v1 原文件（备份已存在则不覆盖）
+    if (read_file(data_backup_path()).empty()) {
+        write_file(data_backup_path(), text);
+    }
+    save_locked();
+    std::cout << "[v1] 已完成 schema 迁移 → v" << kDataVersion << "（"
+        << g_convs.size() << " 个会话 / " << total_msgs << " 条消息），备份: "
+        << data_backup_path() << std::endl;
 }
 
 void save_locked() {
     json root;
-    root["version"] = 1;
+    root["version"] = kDataVersion;
     json arr = json::array();
     for (const auto& c : g_convs) {
         json cj;
@@ -254,6 +528,8 @@ void save_locked() {
         cj["speak_mode"] = c.speak_mode;
         cj["player_role"] = c.player_role;
         cj["members"] = c.members;
+        cj["member_names"] = c.member_names;
+        if (!c.import_key.empty()) cj["import_key"] = c.import_key;
         cj["next_seq"] = c.next_seq;
         cj["created_at"] = c.created_at;
         cj["last_active_at"] = c.last_active_at;
@@ -336,8 +612,7 @@ std::vector<std::string> ai_candidates(const V1Conv& c) {
         if (!player.empty() && m == player) continue;
         out.push_back(m);
     }
-    if (out.empty()) out = c.members;   // 全员都被玩家扮演时退回全部
-    return out;
+    return out;   // 全员都被玩家扮演时返回空：/next 直接 done（stop_reason=END）
 }
 
 // 群聊：按候选成员顺序轮转选择下一位发言者。
@@ -393,11 +668,14 @@ json conv_json(const V1Conv& c) {
     j["created_at"] = iso_time(c.created_at);
     j["last_active_at"] = iso_time(c.last_active_at);
     json members = json::array();
+    json member_names = json::array();
     if (c.mode == "group") {
         for (const auto& slug : c.members) {
             std::string n = slug_to_name(slug);
             members.push_back(n.empty() ? slug : n);
         }
+        for (const auto& n : c.member_names) member_names.push_back(n);
+        if (member_names.empty()) member_names = members;
         j["speak_mode"] = c.speak_mode;
         j["player_role"] = c.player_role;
     }
@@ -406,6 +684,7 @@ json conv_json(const V1Conv& c) {
         if (!n.empty()) j["character_name"] = n;
     }
     j["members"] = std::move(members);
+    j["member_names"] = std::move(member_names);
     return j;
 }
 
@@ -590,7 +869,8 @@ std::string load_system_prompt(const std::string& base, const std::string& chara
         sys += "\n\n[系统特别提示：你现在处于一个多人群聊中。群里有多个角色和用户（User）。\n"
             "1. 请注意查看历史记录，分辨是哪个角色在说话。\n"
             "2. 你的回复请自然地参与讨论，不要长篇大论，像发微信一样简短。\n"
-            "3. 请直接输出你的回复内容，不要说“（" + character + "）：”这种前缀，前端会自动加上你的名字。]";
+            "3. 请直接输出你的回复内容，不要说“（" + character + "）：”这种前缀，前端会自动加上你的名字。\n"
+            "4. 你只能看到本群聊内的记录，看不到与其它角色的私聊，也不要假装知道其它会话的内容。]";
     }
     return sys;
 }
@@ -673,6 +953,508 @@ bool load_ready_config(Config& cfg) {
 const std::string kNoApiKeyMsg =
     "尚未配置 API Key，请访问 http://127.0.0.1:8000/setup 配置后再试";
 
+// ===================== 群聊主持人（轻量 LLM 判定，省 token） =====================
+
+// 主持人模型：cfg.host_model → 厂商默认模型 → cfg.model（custom 厂商 default_model_for 为空）
+std::string host_model_for(const Config& cfg) {
+    if (!cfg.host_model.empty()) return cfg.host_model;
+    std::string m = default_model_for(cfg.provider);
+    if (!m.empty()) return m;
+    return cfg.model;
+}
+
+// ---------- 主持人提示词用的一句话简介（_bios.json 或从 md 首句派生，内存缓存） ----------
+std::mutex g_bios_mu;
+std::map<std::string, std::string> g_bios;
+bool g_bios_file_loaded = false;
+
+std::string derive_bio_from_md(const std::string& md, const std::string& name) {
+    std::istringstream iss(md);
+    std::string line;
+    bool in_intro = false;
+    std::vector<std::string> candidates;
+    while (std::getline(iss, line)) {
+        std::string t = trim_ws(line);
+        if (t.empty()) continue;
+        if (t.rfind("##", 0) == 0) {
+            if (t.find("页面起始介绍") != std::string::npos) in_intro = true;
+            continue;
+        }
+        if (t[0] == '#') continue;
+        bool quote_line = (t[0] == '>');
+        if (quote_line) t = trim_ws(t.substr(1));
+        // 去掉引号/加粗/列表符号
+        while (!t.empty() && (t[0] == '-' || t[0] == '*' || t[0] == '>' || t[0] == ' ')) t.erase(0, 1);
+        while (!t.empty()) {
+            char c = t.front();
+            if (c == '"' || c == '\'' || (unsigned char)c == 0xE2) {   // “ 等 UTF-8 引号另处理
+                if (c == '"' || c == '\'') { t.erase(0, 1); continue; }
+            }
+            break;
+        }
+        static const char* lead_marks[] = { "“", "「", "『", "*" };
+        for (const char* mk : lead_marks) {
+            size_t n = strlen(mk);
+            if (t.size() >= n && t.compare(0, n, mk) == 0) t = t.substr(n);
+        }
+        static const char* tail_marks[] = { "”", "」", "』", "*" };
+        for (const char* mk : tail_marks) {
+            size_t n = strlen(mk);
+            if (t.size() >= n && t.compare(t.size() - n, n, mk) == 0) {
+                t = t.substr(0, t.size() - n);
+            }
+        }
+        t = trim_ws(t);
+        if (utf8_length(t) < 6) continue;
+        if (!quote_line && !in_intro) continue;
+        candidates.push_back(t);
+        if (candidates.size() >= 4) break;
+    }
+    std::string text = candidates.empty() ? "" : candidates.front();
+    if (text.empty()) return name + "是终末地的干员。";
+    // 取第一句（中文/英文句号）
+    size_t cut = text.size();
+    for (const char* term : { "。", "！", "？", "!", "?", "\n" }) {
+        size_t p = text.find(term);
+        if (p != std::string::npos && p + strlen(term) < cut) cut = p + strlen(term);
+    }
+    std::string sentence = trim_ws(text.substr(0, cut));
+    if (sentence.empty()) sentence = text;
+    return utf8_truncate(sentence, 50);
+}
+
+std::string bio_for(const std::string& name) {
+    {
+        std::lock_guard<std::mutex> lk(g_bios_mu);
+        if (!g_bios_file_loaded) {
+            g_bios_file_loaded = true;
+            std::string txt = read_file(get_exe_dir() + "\\prompts\\_bios.json");
+            if (!txt.empty()) {
+                try {
+                    json j = json::parse(txt);
+                    if (j.is_object()) {
+                        for (auto it = j.begin(); it != j.end(); ++it) {
+                            if (it.value().is_string()) {
+                                g_bios[it.key()] = trim_ws(it.value().get<std::string>());
+                            }
+                        }
+                    }
+                }
+                catch (...) { /* 损坏的 _bios.json 忽略，走 md 派生 */ }
+            }
+        }
+        auto it = g_bios.find(name);
+        if (it != g_bios.end()) return it->second;
+    }
+    std::string md = read_file(get_exe_dir() + "\\prompts\\" + name + ".md");
+    std::string bio = derive_bio_from_md(md, name);
+    std::lock_guard<std::mutex> lk(g_bios_mu);
+    auto it = g_bios.find(name);
+    if (it != g_bios.end()) return it->second;
+    g_bios[name] = bio;
+    return bio;
+}
+
+// ---------- 主持人 system prompt（<1500 字，只有名字+简介+最近窗口） ----------
+std::string build_host_system(const V1Conv& conv, const std::vector<std::string>& cands) {
+    std::string member_plain;
+    std::string member_lines;
+    std::set<std::string> added;
+    const int limit = (int)std::min<size_t>(cands.size(), 12);
+    for (int i = 0; i < limit; ++i) {
+        std::string name = slug_to_name(cands[i]);
+        if (name.empty()) name = cands[i];
+        if (!added.insert(name).second) continue;
+        if (!member_plain.empty()) member_plain += "、";
+        member_plain += name;
+        member_lines += "- " + name + "：" + utf8_truncate(bio_for(name), 40) + "\n";
+    }
+    const std::string base =
+        "你是群聊主持人，只负责从候选成员中选出下一位发言者。\n"
+        "【候选成员】\n成员列表：" + member_plain + "\n" + member_lines;
+    const std::string footer =
+        "\n【要求】\n"
+        "1. 只能从候选成员里选一位；也可以输出 END 表示本轮结束。\n"
+        "2. 只输出严格 JSON，不要解释、不要 Markdown：\n"
+        "{\"next\":\"角色中文名或END\",\"reason\":\"一句话\",\"search\":false}\n";
+
+    // 最近窗口（最多 12 条，每条最多 120 字；超预算时逐级压缩）
+    struct HistLine { std::string who; std::string text; };
+    std::vector<HistLine> raw;
+    for (size_t i = conv.messages.size(); i-- > 0 && (int)raw.size() < kHostWindow;) {
+        const V1Msg& m = conv.messages[i];
+        HistLine h;
+        if (m.side == "assistant") {
+            h.who = m.speaker.empty() ? std::string("角色") : m.speaker;
+        }
+        else {
+            h.who = "用户";
+        }
+        h.text = m.text;
+        raw.push_back(h);
+    }
+    std::reverse(raw.begin(), raw.end());
+
+    auto compose = [&](int n, int per_chars) -> std::string {
+        std::string s = base;
+        if (n > 0) {
+            s += "【最近消息】\n";
+            const size_t start = raw.size() - (size_t)n;
+            for (size_t i = start; i < raw.size(); ++i) {
+                s += raw[i].who + "：" + utf8_truncate(raw[i].text, (size_t)per_chars) + "\n";
+            }
+        }
+        s += footer;
+        return s;
+    };
+
+    for (int per = kHostMsgChars; per >= 20; per -= 20) {
+        std::string s = compose((int)raw.size(), per);
+        if (utf8_length(s) <= kHostPromptLimit) return s;
+    }
+    for (int n = (int)raw.size() - 1; n >= 0; --n) {
+        std::string s = compose(n, 20);
+        if (utf8_length(s) <= kHostPromptLimit) return s;
+    }
+    std::string s = compose(0, 20);
+    if (utf8_length(s) > kHostPromptHardLimit) s = utf8_truncate(s, kHostPromptHardLimit, "");
+    return s;
+}
+
+// ---------- 主持人 JSON 防呆解析 ----------
+struct HostDecision {
+    enum Kind { Invalid, Next, End } kind = Invalid;
+    std::string slug;
+    std::string reason;
+};
+
+std::string json_string_field(const json& j, const char* key) {
+    if (j.contains(key) && j[key].is_string()) return j[key].get<std::string>();
+    return "";
+}
+
+HostDecision parse_host_decision(const std::string& raw, const std::vector<std::string>& cands) {
+    HostDecision d;
+    std::string s = trim_ws(raw);
+    if (s.empty()) return d;
+
+    // 去掉 ```json ... ``` 围栏
+    auto fence = s.find("```");
+    if (fence != std::string::npos) {
+        size_t start = fence + 3;
+        std::string lang = lower_ascii(trim_ws(s.substr(start, std::min<size_t>(4, s.size() - start))));
+        if (lang == "json") start += 4;
+        auto end = s.find("```", start);
+        s = (end == std::string::npos) ? s.substr(start) : s.substr(start, end - start);
+    }
+
+    // 取第一个 { 到最后一个 }
+    auto lb = s.find('{');
+    auto rb = s.rfind('}');
+    if (lb == std::string::npos || rb == std::string::npos || rb < lb) return d;
+    std::string payload = s.substr(lb, rb - lb + 1);
+
+    json j;
+    try {
+        j = json::parse(payload);
+    }
+    catch (...) {
+        return d;
+    }
+    if (!j.is_object()) return d;
+
+    std::string val;
+    for (const char* key : { "next", "speaker", "name", "role" }) {
+        val = trim_ws(json_string_field(j, key));
+        if (!val.empty()) break;
+    }
+    if (val.empty()) return d;
+
+    const std::string lower = lower_ascii(val);
+    if (lower == "end" || val == "结束" || val == "本轮结束" || val == "无" || val == "none") {
+        d.kind = HostDecision::End;
+        return d;
+    }
+    // 1) 精确匹配中文名 / slug
+    for (const auto& cand : cands) {
+        std::string name = slug_to_name(cand);
+        if ((!name.empty() && val == name) || val == cand) {
+            d.kind = HostDecision::Next;
+            d.slug = cand;
+            return d;
+        }
+    }
+    // 2) 唯一子串匹配（如 "余烬（铁誓军）"）
+    std::string found;
+    int count = 0;
+    for (const auto& cand : cands) {
+        std::string name = slug_to_name(cand);
+        if (name.empty()) name = cand;
+        if (name.find(val) != std::string::npos || val.find(name) != std::string::npos) {
+            found = cand;
+            count++;
+        }
+    }
+    if (count == 1) {
+        d.kind = HostDecision::Next;
+        d.slug = found;
+    }
+    return d;
+}
+
+// ---------- 主持人调用 ----------
+HostDecision call_host_judge(const Config& cfg, const V1Conv& conv,
+    const std::vector<std::string>& cands, std::string& err_out) {
+    err_out.clear();
+    const std::string model = host_model_for(cfg);
+    if (model.empty()) {
+        err_out = "未配置主持人模型";
+        return HostDecision();
+    }
+    json msgs = json::array();
+    msgs.push_back(json{ {"role", "system"}, {"content", build_host_system(conv, cands)} });
+    msgs.push_back(json{ {"role", "user"}, {"content", "请判断下一位发言者，只输出 JSON。"} });
+    std::string raw = call_llm_opts(dump_json(msgs), cfg.api_key, cfg.provider,
+        cfg.base_url, cfg.region, model, kHostMaxTokens, kHostTemperature, err_out);
+    if (!err_out.empty()) return HostDecision();
+    HostDecision d = parse_host_decision(raw, cands);
+    if (d.kind == HostDecision::Invalid) err_out = "主持人返回无效判定";
+    return d;
+}
+
+// ---------- 每轮主持人熔断（只在内存里，不落盘） ----------
+std::mutex g_host_mu;
+std::map<std::string, long long> g_host_failed_turn;   // conv_id → 本轮 user 消息 seq
+
+long long current_turn_seq(const V1Conv& c) {
+    for (auto it = c.messages.rbegin(); it != c.messages.rend(); ++it) {
+        if (it->side == "user") return it->seq;
+    }
+    return 0;
+}
+
+bool host_circuit_open(const std::string& conv_id, long long turn) {
+    std::lock_guard<std::mutex> lk(g_host_mu);
+    auto it = g_host_failed_turn.find(conv_id);
+    if (it == g_host_failed_turn.end()) return false;
+    if (it->second != turn) {
+        g_host_failed_turn.erase(it);   // 新的一轮，复位熔断
+        return false;
+    }
+    return true;
+}
+
+void host_mark_failed(const std::string& conv_id, long long turn) {
+    std::lock_guard<std::mutex> lk(g_host_mu);
+    g_host_failed_turn[conv_id] = turn;
+}
+
+// ---------- 轮转回退（跳过上一位发言者） ----------
+std::string rotate_speaker(const V1Conv& c, const std::vector<std::string>& cands) {
+    if (cands.empty()) return "";
+    if (cands.size() == 1) return cands[0];
+    std::string last;
+    for (auto it = c.messages.rbegin(); it != c.messages.rend(); ++it) {
+        if (it->side != "assistant" || it->speaker.empty()) continue;
+        last = normalize_character(it->speaker);
+        break;
+    }
+    if (last.empty()) return cands.front();
+    auto pos = std::find(cands.begin(), cands.end(), last);
+    if (pos == cands.end()) return cands.front();
+    const size_t idx = (size_t)(pos - cands.begin());
+    return cands[(idx + 1) % cands.size()];
+}
+
+// ===================== multipart / imports 解析 =====================
+struct MultipartPart {
+    std::string name;
+    std::string filename;
+    std::string content;
+};
+
+std::vector<MultipartPart> parse_multipart(const std::string& content_type,
+    const std::string& body) {
+    std::vector<MultipartPart> parts;
+    const std::string ct_lower = lower_ascii(content_type);
+    auto bpos = ct_lower.find("boundary=");
+    if (bpos == std::string::npos) return parts;
+    std::string boundary = trim_ws(content_type.substr(bpos + 9));
+    if (!boundary.empty() && boundary.front() == '"') {
+        auto e = boundary.find('"', 1);
+        boundary = boundary.substr(1, e == std::string::npos ? std::string::npos : e - 1);
+    }
+    if (boundary.empty()) return parts;
+
+    const std::string delim = "--" + boundary;
+    size_t cursor = body.find(delim);
+    while (cursor != std::string::npos) {
+        size_t p = cursor + delim.size();
+        if (p + 2 <= body.size() && body.compare(p, 2, "--") == 0) break;   // 结束 boundary
+        if (p + 2 <= body.size() && body.compare(p, 2, "\r\n") == 0) p += 2;
+        else if (p < body.size() && body[p] == '\n') p += 1;
+
+        size_t hdr_end = body.find("\r\n\r\n", p);
+        size_t sep_len = 4;
+        if (hdr_end == std::string::npos) {
+            hdr_end = body.find("\n\n", p);
+            sep_len = 2;
+        }
+        if (hdr_end == std::string::npos) break;
+        const size_t content_start = hdr_end + sep_len;
+        size_t next = body.find("\r\n" + delim, content_start);
+        const size_t content_end = (next == std::string::npos) ? body.size() : next;
+
+        MultipartPart part;
+        part.content = body.substr(content_start, content_end - content_start);
+        std::string hdr = body.substr(p, hdr_end - p);
+        std::string hdr_l = lower_ascii(hdr);
+        auto np = hdr_l.find("name=\"");
+        if (np != std::string::npos) {
+            auto e = hdr.find('"', np + 6);
+            if (e != std::string::npos) part.name = hdr.substr(np + 6, e - (np + 6));
+        }
+        auto fp = hdr_l.find("filename=\"");
+        if (fp != std::string::npos) {
+            auto e = hdr.find('"', fp + 10);
+            if (e != std::string::npos) part.filename = hdr.substr(fp + 10, e - (fp + 10));
+        }
+        parts.push_back(std::move(part));
+        cursor = (next == std::string::npos) ? std::string::npos : next + 2;
+    }
+    return parts;
+}
+
+std::string header_value(const std::map<std::string, std::string>& headers,
+    const std::string& key) {
+    auto it = headers.find(lower_ascii(key));
+    return it == headers.end() ? "" : it->second;
+}
+
+struct ImportMsg {
+    std::string side;      // user / assistant
+    std::string text;
+    std::string speaker;
+};
+
+struct ImportedConv {
+    std::string kind;      // single / group
+    std::string name;      // 角色名 / 群名
+    std::string slug;      // 单聊角色 slug
+    std::vector<std::string> member_slugs;
+    std::vector<std::string> member_names;
+    std::vector<ImportMsg> messages;
+};
+
+void collect_import_convs(const json& pkg, std::vector<ImportedConv>& out) {
+    if (!pkg.is_object() || !pkg.contains("cards") || !pkg["cards"].is_array()) return;
+    for (const auto& card : pkg["cards"]) {
+        if (!card.is_object()) continue;
+
+        std::vector<std::string> member_names;
+        std::vector<std::string> member_slugs;
+        if (card.contains("members") && card["members"].is_array()) {
+            for (const auto& m : card["members"]) {
+                if (!m.is_string()) continue;
+                std::string raw = trim_ws(m.get<std::string>());
+                if (raw.empty()) continue;
+                std::string slug = normalize_member_slug(raw);
+                if (!slug.empty() && std::find(member_slugs.begin(), member_slugs.end(), slug)
+                    == member_slugs.end()) {
+                    member_slugs.push_back(slug);
+                    std::string n = slug_to_name(slug);
+                    member_names.push_back(n.empty() ? raw : n);
+                }
+            }
+        }
+        const bool group = member_slugs.size() >= 2;
+
+        if (!card.contains("conversations") || !card["conversations"].is_array()) continue;
+        for (const auto& cv : card["conversations"]) {
+            if (!cv.is_object()) continue;
+            ImportedConv ic;
+            ic.kind = group ? "group" : "single";
+            std::string cname = trim_ws(jstr(cv, "name"));
+            ic.name = cname;
+            if (group) {
+                ic.member_slugs = member_slugs;
+                ic.member_names = member_names;
+                if (ic.name.empty()) {
+                    for (size_t i = 0; i < member_names.size(); ++i) {
+                        if (i) ic.name += "、";
+                        ic.name += member_names[i];
+                    }
+                }
+            }
+            else {
+                ic.slug = normalize_member_slug(cname);
+                if (ic.slug.empty()) ic.slug = cname;
+                if (ic.slug.empty()) continue;
+            }
+            if (!cv.contains("messages") || !cv["messages"].is_array()) continue;
+            for (const auto& mj : cv["messages"]) {
+                if (!mj.is_object()) continue;
+                ImportMsg im;
+                im.side = normalize_side(jstr(mj, "side"));
+                im.text = jstr(mj, "text");
+                im.speaker = jstr(mj, "speaker");
+                if (im.text.empty() && !jstr(mj, "image").empty()) im.text = "[图片]";
+                if (im.text.empty()) continue;
+                ic.messages.push_back(std::move(im));
+            }
+            if (!ic.messages.empty()) out.push_back(std::move(ic));
+        }
+    }
+}
+
+std::string import_key_for(const ImportedConv& ic) {
+    std::string base = ic.kind + "|";
+    if (ic.kind == "group") {
+        std::vector<std::string> sorted = ic.member_slugs;
+        std::sort(sorted.begin(), sorted.end());
+        for (const auto& s : sorted) base += s + ",";
+        base += "|" + ic.name;
+    }
+    else {
+        base += ic.slug;
+    }
+    base += "|" + std::to_string(ic.messages.size());
+    if (!ic.messages.empty()) {
+        base += "|" + ic.messages.front().text + "|" + ic.messages.back().text;
+    }
+    std::hash<std::string> hasher;
+    char buf[32] = { 0 };
+    sprintf_s(buf, "%016llx", (unsigned long long)hasher(base));
+    return buf;
+}
+
+// 已导入过的 key 存在 data/imports.json，跨会话/重启保持幂等
+std::set<std::string> g_import_keys;
+bool g_import_keys_loaded = false;
+
+void ensure_import_keys_locked() {
+    if (g_import_keys_loaded) return;
+    g_import_keys_loaded = true;
+    std::string txt = read_file(data_dir_path() + "\\imports.json");
+    if (txt.empty()) return;
+    try {
+        json j = json::parse(txt);
+        if (j.is_object() && j.contains("keys") && j["keys"].is_array()) {
+            for (const auto& k : j["keys"]) {
+                if (k.is_string()) g_import_keys.insert(k.get<std::string>());
+            }
+        }
+    }
+    catch (...) { /* 损坏忽略 */ }
+}
+
+void save_import_keys_locked() {
+    json j;
+    j["keys"] = json::array();
+    for (const auto& k : g_import_keys) j["keys"].push_back(k);
+    write_file(data_dir_path() + "\\imports.json", dump_json(j));
+}
+
 // ===================== 各接口实现 =====================
 
 void handle_characters(SOCKET s) {
@@ -753,6 +1535,8 @@ void handle_conversations_create(SOCKET s, const std::string& body) {
             if (slug.empty()) continue;
             if (std::find(c.members.begin(), c.members.end(), slug) == c.members.end()) {
                 c.members.push_back(slug);
+                std::string n = slug_to_name(slug);
+                c.member_names.push_back(n.empty() ? slug : n);
             }
         }
         c.speak_mode = jstr(req, "speak_mode", "weighted");
@@ -1133,7 +1917,7 @@ void handle_messages_stream(SOCKET s, const std::string& conv_id, const std::str
         }
         if (conv.mode == "group" && !conv.members.empty()) {
             std::vector<std::string> cands = ai_candidates(conv);
-            size_t count = std::min<size_t>(cands.size(), (size_t)kMaxMembersPerTurn);
+            size_t count = std::min<size_t>(cands.size(), (size_t)kMaxAiRepliesPerTurn);
             bool first = true;
             for (size_t i = 0; i < count; ++i) {
                 stream_one_member(s, cfg, conv_id, cands[i], opt, !first, last_seq);
@@ -1216,6 +2000,17 @@ void handle_continue(SOCKET s, const std::string& conv_id, const std::string& bo
 }
 
 // ---------- 群聊下一段发言（前端 /next 协议） ----------
+void send_next_end(SOCKET s, const std::string& host_mode) {
+    json out;
+    out["reply"] = "";
+    out["speaker"] = "";
+    out["done"] = true;
+    out["stop_reason"] = "END";
+    out["usage"] = json::object();
+    out["host_mode"] = host_mode;   // 调试字段，前端忽略
+    send_json(s, 200, out);
+}
+
 void handle_next(SOCKET s, const std::string& conv_id, const std::string& body) {
     json req;
     if (!parse_body(body, req)) {
@@ -1223,6 +2018,8 @@ void handle_next(SOCKET s, const std::string& conv_id, const std::string& body) 
         return;
     }
     const std::string speaker_hint = jstr(req, "speaker");
+    const std::string assign_hint = jstr(req, "assign_speaker");
+    const std::vector<std::string> mentions = jstrarr(req, "mentions");
 
     V1Conv conv;
     if (!snapshot_conversation(conv_id, conv)) {
@@ -1231,19 +2028,48 @@ void handle_next(SOCKET s, const std::string& conv_id, const std::string& body) 
     }
 
     const std::vector<std::string> cands = ai_candidates(conv);
-    const int done_replies = replies_in_turn(conv);
-    // round 模式目标：本轮内每个候选成员各说一句（最多 4 句）
-    const int target = (int)std::min<size_t>(cands.size(), (size_t)kMaxMembersPerTurn);
-    const bool enough = done_replies >= target;
-    if (cands.empty() || enough) {
-        json out;
-        out["reply"] = "";
-        out["speaker"] = "";
-        out["done"] = true;
-        out["stop_reason"] = "END";
-        out["usage"] = json::object();
-        send_json(s, 200, out);
+    if (cands.empty()) {
+        send_next_end(s, "no_candidates");
         return;
+    }
+    const int done_replies = replies_in_turn(conv);
+    const int target = (int)std::min<size_t>(cands.size(), (size_t)kMaxAiRepliesPerTurn);
+    if (done_replies >= target) {
+        send_next_end(s, "cap");
+        return;
+    }
+
+    // 把请求里的名字/slug 解析成候选 slug
+    auto find_cand = [&](const std::string& raw) -> std::string {
+        const std::string t = trim_ws(raw);
+        if (t.empty()) return "";
+        const std::string want = normalize_character(t);
+        for (const auto& c : cands) if (c == want) return c;
+        for (const auto& c : cands) {
+            std::string n = slug_to_name(c);
+            if (!n.empty() && n == t) return c;
+        }
+        return "";
+    };
+
+    // ---- 省 token 的多层回退：assign → mentions → 单候选，均不调主持人 ----
+    std::string chosen;
+    std::string host_mode;
+    std::string v = find_cand(assign_hint);
+    if (v.empty()) v = find_cand(speaker_hint);   // assign 模式前端把 speaker 传成 slug
+    if (!v.empty()) {
+        chosen = v;
+        host_mode = "assign";
+    }
+    if (chosen.empty()) {
+        for (const auto& m : mentions) {
+            v = find_cand(m);
+            if (!v.empty()) { chosen = v; host_mode = "mentions"; break; }
+        }
+    }
+    if (chosen.empty() && cands.size() == 1) {
+        chosen = cands[0];
+        host_mode = "single";
     }
 
     Config cfg;
@@ -1251,12 +2077,53 @@ void handle_next(SOCKET s, const std::string& conv_id, const std::string& body) 
         send_error(s, 502, "no_api_key", kNoApiKeyMsg);
         return;
     }
-    std::string slug = choose_speaker(conv, speaker_hint);
-    std::string speaker_name = slug_to_name(slug);
-    if (speaker_name.empty()) speaker_name = slug;
+
+    // ---- 主持人判定（仅 smart / weighted / 未指定模式；round 保持顺序轮转） ----
+    if (chosen.empty()) {
+        const long long turn = current_turn_seq(conv);
+        const bool use_host = (conv.speak_mode == "smart" || conv.speak_mode == "weighted"
+            || conv.speak_mode.empty());
+        if (use_host) {
+            if (host_circuit_open(conv.id, turn)) {
+                chosen = rotate_speaker(conv, cands);
+                host_mode = "rotate_circuit";
+            }
+            else {
+                std::string host_err;
+                HostDecision d = call_host_judge(cfg, conv, cands, host_err);
+                if (d.kind == HostDecision::Next && !d.slug.empty()) {
+                    chosen = d.slug;
+                    host_mode = "llm";
+                }
+                else if (d.kind == HostDecision::End) {
+                    send_next_end(s, "llm_end");
+                    return;
+                }
+                else {
+                    std::cout << "[v1] 主持人判定失败，回退轮转: " << host_err << std::endl;
+                    host_mark_failed(conv.id, turn);   // 本轮后续 /next 直接轮转
+                    chosen = rotate_speaker(conv, cands);
+                    host_mode = "rotate_fallback";
+                }
+            }
+        }
+        else {
+            chosen = rotate_speaker(conv, cands);
+            host_mode = "rotate";
+        }
+        if (chosen.empty()) {
+            send_next_end(s, "rotate_empty");
+            return;
+        }
+    }
+
+    // ---- 生成该角色回复 ----
+    std::string speaker_name = slug_to_name(chosen);
+    if (speaker_name.empty()) speaker_name = chosen;
     const GenOptions opt = options_from_request(req, true);
     std::string err;
-    std::string reply = run_llm(cfg, conv, character_prompt(get_exe_dir(), slug, true), opt, nullptr, err);
+    std::string reply = run_llm(cfg, conv, character_prompt(get_exe_dir(), chosen, true),
+        opt, nullptr, err);
     if (!err.empty()) {
         send_error(s, 502, "llm_error", err);
         return;
@@ -1268,10 +2135,12 @@ void handle_next(SOCKET s, const std::string& conv_id, const std::string& body) 
         out["done"] = true;
         out["stop_reason"] = "END";
         out["usage"] = json::object();
+        out["host_mode"] = host_mode + "_empty";
         send_json(s, 200, out);
         return;
     }
-    int seq = store_assistant_message(conv_id, reply, speaker_name);
+
+    const int seq = store_assistant_message(conv_id, reply, speaker_name);
     const bool done = (done_replies + 1 >= target);
     json out;
     out["reply"] = reply;
@@ -1280,6 +2149,7 @@ void handle_next(SOCKET s, const std::string& conv_id, const std::string& body) 
     out["stop_reason"] = done ? "END" : "";
     out["seq"] = seq;
     out["usage"] = json::object();
+    out["host_mode"] = host_mode;
     send_json(s, 200, out);
 }
 
@@ -1299,6 +2169,140 @@ void handle_owner_data(SOCKET s) {
     json out;
     out["conversations"] = convs;
     out["messages"] = msgs;
+    send_json(s, 200, out);
+}
+
+// ---------- /v1/imports 真实导入（multipart） ----------
+void handle_imports_post(SOCKET s, const std::map<std::string, std::string>& headers,
+    const std::string& body) {
+    const std::string ct = header_value(headers, "content-type");
+    if (lower_ascii(ct).find("multipart/form-data") == std::string::npos) {
+        send_error(s, 400, "bad_request", "imports 需要 multipart/form-data");
+        return;
+    }
+    const std::vector<MultipartPart> parts = parse_multipart(ct, body);
+    std::string file_content;
+    for (const auto& p : parts) {
+        if (p.name == "file" || (!p.filename.empty() && p.name.empty())) {
+            file_content = p.content;
+            break;
+        }
+    }
+    if (file_content.empty()) {
+        send_error(s, 400, "bad_import", "multipart 里缺少 file 字段");
+        return;
+    }
+
+    json pkg;
+    try {
+        pkg = json::parse(file_content);
+    }
+    catch (...) {
+        send_error(s, 400, "bad_import", "导入文件不是合法 JSON");
+        return;
+    }
+
+    std::vector<ImportedConv> imported;
+    collect_import_convs(pkg, imported);
+    if (imported.empty()) {
+        send_json(s, 200, json{ {"ok", true}, {"conversations", 0},
+            {"messages", 0}, {"truncated", false} });
+        return;
+    }
+
+    size_t imported_convs = 0;
+    size_t imported_msgs = 0;
+    bool truncated = false;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        ensure_loaded_locked();
+        ensure_import_keys_locked();
+
+        const size_t conv_budget = std::min(imported.size(), kMaxImportConversations);
+        if (imported.size() > conv_budget) truncated = true;
+
+        for (size_t i = 0; i < conv_budget; ++i) {
+            if (imported_msgs >= kMaxImportMessages) { truncated = true; break; }
+            const ImportedConv& ic = imported[i];
+            const std::string key = import_key_for(ic);
+            if (g_import_keys.count(key)) continue;   // 幂等：这份内容已经导入过
+
+            V1Conv* target = nullptr;
+            if (ic.kind == "group") {
+                std::set<std::string> want(ic.member_slugs.begin(), ic.member_slugs.end());
+                V1Conv* fallback = nullptr;
+                for (auto& c : g_convs) {
+                    if (c.mode != "group" || c.members.size() != ic.member_slugs.size()) continue;
+                    bool same = true;
+                    for (const auto& m : c.members) {
+                        if (!want.count(m)) { same = false; break; }
+                    }
+                    if (!same) continue;
+                    if (c.title == ic.name) { target = &c; break; }
+                    if (!fallback) fallback = &c;
+                }
+                if (!target) target = fallback;
+            }
+            else {
+                for (auto& c : g_convs) {
+                    if (c.mode == "single" && c.character_id == ic.slug) { target = &c; break; }
+                }
+            }
+
+            bool created_now = false;
+            if (!target) {
+                V1Conv nc;
+                nc.id = gen_id("conv");
+                nc.mode = ic.kind;
+                nc.created_at = nc.last_active_at = now_ms();
+                if (ic.kind == "group") {
+                    nc.members = ic.member_slugs;
+                    nc.member_names = ic.member_names;
+                    nc.title = ic.name.empty() ? "群聊" : ic.name;
+                    nc.speak_mode = "weighted";
+                    nc.player_role = "admin";
+                }
+                else {
+                    nc.character_id = ic.slug;
+                    std::string n = slug_to_name(ic.slug);
+                    nc.title = ic.name.empty() ? (n.empty() ? ic.slug : n) : ic.name;
+                }
+                g_convs.push_back(std::move(nc));
+                target = &g_convs.back();
+                created_now = true;
+            }
+
+            const size_t remaining = kMaxImportMessages - imported_msgs;
+            size_t added = 0;
+            for (const auto& m : ic.messages) {
+                if (added >= remaining) { truncated = true; break; }
+                std::string speaker = m.speaker;
+                if (target->mode == "group" && speaker.empty() && m.side == "assistant") {
+                    speaker = ic.name;
+                }
+                add_msg_locked(*target, m.side, m.text, speaker, "");
+                added++;
+                imported_msgs++;
+            }
+            if (added == 0) {
+                if (created_now) g_convs.pop_back();   // 空会话不落库
+                continue;
+            }
+            g_import_keys.insert(key);
+            imported_convs++;
+        }
+
+        save_locked();
+        save_import_keys_locked();
+    }
+
+    std::cout << "[v1] imports 完成: 会话 " << imported_convs
+        << " / 消息 " << imported_msgs << (truncated ? "（已截断）" : "") << std::endl;
+    json out;
+    out["ok"] = true;
+    out["conversations"] = (int)imported_convs;
+    out["messages"] = (int)imported_msgs;
+    out["truncated"] = truncated;
     send_json(s, 200, out);
 }
 
@@ -1324,7 +2328,7 @@ void handle_memories_settings_put(SOCKET s, const std::string& body) {
 
 // ===================== 路由分发 =====================
 bool v1_dispatch(SOCKET s, const std::string& method, const PathInfo& pi,
-    const std::string& body) {
+    const std::map<std::string, std::string>& headers, const std::string& body) {
     const auto& seg = pi.segs;
     const size_t n = seg.size();
 
@@ -1467,11 +2471,10 @@ bool v1_dispatch(SOCKET s, const std::string& method, const PathInfo& pi,
         return true;
     }
 
-    // /v1/imports：本地版不做服务端历史导入，返回 0 条让前端继续（前端会退化为新建空会话）
+    // /v1/imports：解析 multipart 里的 baker-history.json，合并进本地会话
     if (n == 2 && seg[1] == "imports") {
         if (method == "POST") {
-            send_json(s, 200, json{ {"ok", true}, {"id", "stub"},
-                {"conversations", 0}, {"messages", 0} });
+            handle_imports_post(s, headers, body);
         }
         else if (method == "GET") {
             send_json(s, 200, json{ {"items", json::array()} });
@@ -1530,13 +2533,12 @@ bool v1_dispatch(SOCKET s, const std::string& method, const PathInfo& pi,
 bool v1_handle(unsigned long long socket_fd, const std::string& method,
     const std::string& raw_path, const std::map<std::string, std::string>& headers,
     const std::string& body) {
-    (void)headers;
     PathInfo pi = parse_path(raw_path);
     if (pi.segs.empty() || pi.segs[0] != "v1") return false;
 
     SOCKET s = (SOCKET)socket_fd;
     try {
-        return v1_dispatch(s, method, pi, body);
+        return v1_dispatch(s, method, pi, headers, body);
     }
     catch (const std::exception& e) {
         std::cout << "[v1] ❌ 处理异常: " << e.what() << std::endl;

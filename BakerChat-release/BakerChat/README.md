@@ -9,14 +9,14 @@
 
 ### 1. 获取 API Key
 
-访问 [api.agnes-ai.cn](https://api.agnes-ai.cn/) 注册账号，获取 API 密钥（`sk-` 开头）。
+访问 [api.agnes-ai.cn](https://api.agnes-ai.cn/)或您的API网址 注册账号，获取 API 密钥（`sk-` 开头）。
 
 ### 2. 运行
 
 双击 `BakerChat.exe`。
 
 - **首次运行**：自动打开浏览器到配置页面 `http://127.0.0.1:8000/setup`
-- **输入 API Key** → 选择服务区（推荐 `.cn 国区`）→ 选择模型（推荐 `agnes-2.5-flash`）
+- **输入 API Key** → 选择服务商→选择服务区（推荐 `.cn 国区`）→ 选择模型（推荐 `agnes-2.5-flash`）
 - **点击"验证并保存"** → 保存成功自动跳转到聊天界面
 - **之后每次运行**：直接进入聊天界面
 
@@ -32,6 +32,8 @@
 
 - ✅ 36 位干员，各有独立的角色提示词
 - ✅ 群聊模式：多角色同场，支持轮流 / 加权 / 智能 / 指定四种发言方式与 @ 点名
+- ✅ 省 token：群聊选人交给轻量「主持人」模型，只喂最近 12 条消息 + 角色名字/一句话简介
+- ✅ 记忆隔离：群聊里每个角色只看本群记录，看不到你与其它角色的私聊
 - ✅ 完整的对话上下文（多轮记忆）
 - ✅ API Key 加密存储在 `config/settings.dat`，不会上传
 - ✅ 完全本地运行，数据不离开你的电脑
@@ -122,4 +124,4 @@ A: 这是误报（False Positive），原因如下：
 本项目基于原作者 [NCreeper233/endfield-baker-chat](https://github.com/NCreeper233/endfield-baker-chat) 的前端资源构建。
 
 C++ 本地版源码："工作目录\BakerChat\src"目录下
-前端资源版权归属原作者哔哩哔哩UP主@Nuclear_Creeper（NCreeper233/endfield-baker-chat）所有。
+前端资源源码版权归属原作者哔哩哔哩UP主@Nuclear_Creeper（NCreeper233/endfield-baker-chat）所有。

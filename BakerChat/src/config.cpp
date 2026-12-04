@@ -195,6 +195,7 @@ bool load_config(Config& out) {
     out.base_url = json_get_str(json, "base_url");
     out.region = json_get_str(json, "region");
     out.model = json_get_str(json, "model");
+    out.host_model = json_get_str(json, "host_model");   // 可选字段，旧配置没有也正常
 
     // 兼容旧配置：没有 provider 字段时默认 agnes；没有 model 时按厂商补默认
     out.provider = normalize_provider(out.provider);
@@ -217,7 +218,11 @@ bool save_config(const Config& c) {
         << "\"provider\":\"" << json_escape(provider) << "\","
         << "\"base_url\":\"" << json_escape(c.base_url) << "\","
         << "\"region\":\"" << json_escape(c.region) << "\","
-        << "\"model\":\"" << json_escape(model) << "\"}";
+        << "\"model\":\"" << json_escape(model) << "\"";
+    if (!c.host_model.empty()) {
+        ss << ",\"host_model\":\"" << json_escape(c.host_model) << "\"";
+    }
+    ss << "}";
     std::string b64 = encrypt_to_base64(ss.str());
     std::cout << "[Config] 加密后长度: " << b64.size() << std::endl;
 

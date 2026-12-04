@@ -121,7 +121,8 @@ static bool http_post(const ProviderConfig& cfg,
     const std::string& body,
     const std::wstring& auth,
     std::string& response_out,
-    std::string& err_out)
+    std::string& err_out,
+    int recv_timeout_ms = 0)
 {
     response_out.clear();
 
@@ -136,6 +137,10 @@ static bool http_post(const ProviderConfig& cfg,
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) { err_out = "WinHttpOpen 失败"; return false; }
+    if (recv_timeout_ms > 0) {
+        // 解析/连接/发送/接收（毫秒）：主持人判定等轻量调用设短一点，失败就回退
+        WinHttpSetTimeouts(hSession, 8000, 8000, 10000, recv_timeout_ms);
+    }
 
     HINTERNET hConnect = WinHttpConnect(hSession, host.c_str(), port, 0);
     if (!hConnect) {
@@ -228,15 +233,18 @@ static std::string extract_content(const std::string& resp) {
     return out;
 }
 
-// ---------- 统一调用 ----------
-std::string call_llm(const std::string& messages_json,
+// ---------- 统一调用（非流式） ----------
+std::string call_llm_opts(const std::string& messages_json,
     const std::string& api_key,
     const std::string& provider,
     const std::string& base_url,
     const std::string& region,
     const std::string& model,
+    int max_tokens,
+    double temperature,
     std::string& err_out)
 {
+    err_out.clear();
     if (api_key.empty()) { err_out = "密钥为空"; return ""; }
 
     ProviderConfig def = get_provider_config(provider, region);
@@ -250,10 +258,22 @@ std::string call_llm(const std::string& messages_json,
     std::wstring auth = L"Authorization: Bearer " + u2w(api_key);
 
     std::string body = "{\"model\":\"" + json_escape(use_model)
-        + "\",\"messages\":" + messages_json + ",\"stream\":false}";
+        + "\",\"messages\":" + messages_json + ",\"stream\":false";
+    if (max_tokens > 0) {
+        body += ",\"max_tokens\":" + std::to_string(max_tokens);
+    }
+    if (temperature >= 0.0) {
+        char tbuf[32] = { 0 };
+        sprintf_s(tbuf, "%.2f", temperature);
+        body += ",\"temperature\":";
+        body += tbuf;
+    }
+    body += "}";
 
     std::string resp;
-    if (!http_post(cfg, body, auth, resp, err_out)) {
+    // 主持人判定等轻量调用：max_tokens 较小时用更短的接收超时，失败尽快回退
+    int recv_timeout = (max_tokens > 0 && max_tokens <= 512) ? 25000 : 0;
+    if (!http_post(cfg, body, auth, resp, err_out, recv_timeout)) {
         return "";
     }
 
@@ -263,6 +283,19 @@ std::string call_llm(const std::string& messages_json,
         return "";
     }
     return content;
+}
+
+std::string call_llm(const std::string& messages_json,
+    const std::string& api_key,
+    const std::string& provider,
+    const std::string& base_url,
+    const std::string& region,
+    const std::string& model,
+    std::string& err_out)
+{
+    // 角色回复不额外限制 max_tokens / temperature
+    return call_llm_opts(messages_json, api_key, provider, base_url, region, model,
+        -1, -1.0, err_out);
 }
 
 // ===================== 流式调用（SSE） =====================

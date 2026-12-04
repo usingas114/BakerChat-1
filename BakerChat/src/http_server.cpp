@@ -228,6 +228,7 @@ static const char* SETUP_HTML = R"HTML(<!doctype html>
         padding-top:16px;border-top:1px solid #2a2a2c}
   .hint a{color:#f7ff48;text-decoration:none}
   .hint a:hover{text-decoration:underline}
+  .field-hint{margin-top:6px;font-size:12px;color:#777;line-height:1.5}
   .hidden{display:none}
 </style>
 </head>
@@ -263,6 +264,11 @@ static const char* SETUP_HTML = R"HTML(<!doctype html>
   <input id="model" type="text" list="modelList" placeholder="模型 ID"
          autocomplete="off" spellcheck="false">
   <datalist id="modelList"></datalist>
+
+  <label>主持人模型（可选）</label>
+  <input id="host_model" type="text" placeholder="留空则自动使用服务商最便宜的模型"
+         autocomplete="off" spellcheck="false">
+  <div class="field-hint">群聊选人用这个模型，留空则用服务商最便宜档，可显著省 token。</div>
 
   <button id="btn" onclick="save()">验证并保存</button>
   <div id="msg"></div>
@@ -337,6 +343,7 @@ async function save() {
   const region = document.getElementById('region').value;
   const base_url = document.getElementById('base_url').value.trim();
   const model = document.getElementById('model').value.trim();
+  const host_model = document.getElementById('host_model').value.trim();
   const msg = document.getElementById('msg');
   const btn = document.getElementById('btn');
 
@@ -362,7 +369,8 @@ async function save() {
         provider: provider,
         base_url: base_url,
         region: region,
-        model: model
+        model: model,
+        host_model: host_model
       })
     });
     const j = await r.json();
@@ -384,8 +392,29 @@ async function save() {
   }
 }
 
+// 已有配置时回填表单（不包含 API Key，密钥不回显）
+async function loadCurrentConfig() {
+  try {
+    const r = await fetch('/setup/config', { cache: 'no-store' });
+    if (!r.ok) return;
+    const c = await r.json();
+    if (!c || !c.ok) return;
+    if (c.provider) document.getElementById('provider').value = c.provider;
+    if (c.region) document.getElementById('region').value = c.region;
+    onProviderChange();   // 依据服务商刷新模型候选与显隐
+    if (c.base_url) document.getElementById('base_url').value = c.base_url;
+    if (c.model) document.getElementById('model').value = c.model;
+    if (c.host_model) document.getElementById('host_model').value = c.host_model;
+  } catch (e) {
+    console.warn('[Setup] 当前配置读取失败，按默认表单显示', e);
+  }
+}
+
 // 页面初始化
-loadCatalog();
+(async function init() {
+  await loadCatalog();
+  await loadCurrentConfig();
+})();
 </script>
 </body>
 </html>)HTML";
@@ -452,6 +481,7 @@ void HttpServer::handle_client(unsigned long long fd) {
         std::string base_url = json_get_str(body, "base_url");
         std::string region = json_get_str(body, "region");
         std::string model = json_get_str(body, "model");
+        std::string host_model = json_get_str(body, "host_model");   // 可选：群聊主持人模型
 
         provider = normalize_provider(provider);
         if (region.empty()) region = "cn";
@@ -474,6 +504,7 @@ void HttpServer::handle_client(unsigned long long fd) {
                 c.base_url = base_url;
                 c.region = region;
                 c.model = model;
+                c.host_model = host_model;
                 if (save_config(c)) {
                     resp_body = "{\"ok\":true}";
                     log_http("✅ 配置已保存");
@@ -514,6 +545,21 @@ void HttpServer::handle_client(unsigned long long fd) {
     else if (method == "GET" && path == "/setup/models") {
         resp_body = build_models_json();
         content_type = "application/json; charset=utf-8";
+    }
+    // ---------- /setup/config (GET)：回显非敏感配置，供配置页回填 ----------
+    else if (method == "GET" && path == "/setup/config") {
+        content_type = "application/json; charset=utf-8";
+        Config cfg;
+        if (load_config(cfg)) {
+            resp_body = "{\"ok\":true,\"provider\":\"" + json_escape(cfg.provider)
+                + "\",\"region\":\"" + json_escape(cfg.region)
+                + "\",\"base_url\":\"" + json_escape(cfg.base_url)
+                + "\",\"model\":\"" + json_escape(cfg.model)
+                + "\",\"host_model\":\"" + json_escape(cfg.host_model) + "\"}";
+        }
+        else {
+            resp_body = "{\"ok\":false}";
+        }
     }
     // ---------- 静态文件 (GET) ----------
     else if (method == "GET") {
