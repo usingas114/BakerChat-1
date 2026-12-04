@@ -125,3 +125,16 @@ A: 这是误报（False Positive），原因如下：
 
 C++ 本地版源码："工作目录\BakerChat\src"目录下
 前端资源源码版权归属原作者哔哩哔哩UP主@Nuclear_Creeper（NCreeper233/endfield-baker-chat）所有。
+
+---
+
+## 更新
+本项目将于原作者项目[NCreeper233/endfield-baker-chat](https://github.com/NCreeper233/endfield-baker-chat)）同步更新
+
+---
+
+## 鸣谢
+感谢原作者哔哩哔哩UP主@Nuclear_Creeper提供的支持（UI前端，角色提示词）
+感谢群友 @土豆 提供的技术支持
+感谢群友 @飞机大战直升机 提供的技术支持
+以及感谢各位对本项目的关心与照顾
