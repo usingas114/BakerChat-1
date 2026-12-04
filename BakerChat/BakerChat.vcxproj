@@ -80,6 +80,7 @@
     <ClCompile Include="src\http_server.cpp" />
     <ClCompile Include="src\agnes.cpp" />
     <ClCompile Include="src\config.cpp" />
+    <ClCompile Include="src\v1_api.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\http_server.h" />
@@ -88,6 +89,7 @@
     <ClInclude Include="src\utils.h" />
     <ClInclude Include="src\json.hpp" />
     <ClInclude Include="src\models.h" />
+    <ClInclude Include="src\v1_api.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

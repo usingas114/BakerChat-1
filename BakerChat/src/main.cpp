@@ -1,4 +1,4 @@
-﻿#define WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
 #include <iostream>
@@ -218,10 +218,17 @@ int main() {
 
     Sleep(300);
     const char* url = has_cfg_at_start ? "http://127.0.0.1:8000/" : "http://127.0.0.1:8000/setup";
-    ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL);
-    std::cout << "\n浏览器已打开。按 Enter 退出...\n" << std::endl;
-
-    std::cin.get();
+    // 自动化测试用：BAKER_HEADLESS=1 时不打开浏览器、不等待 Enter，进程常驻直到被结束
+    bool headless = GetEnvironmentVariableA("BAKER_HEADLESS", nullptr, 0) > 0;
+    if (headless) {
+        std::cout << "\n[Main] headless 模式，服务常驻（结束进程退出）" << std::endl;
+        while (true) Sleep(1000);
+    }
+    else {
+        ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL);
+        std::cout << "\n浏览器已打开。按 Enter 退出...\n" << std::endl;
+        std::cin.get();
+    }
     server.stop();
     return 0;
 }

@@ -3,6 +3,7 @@
 #include "config.h"
 #include "agnes.h"
 #include "models.h"
+#include "v1_api.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iostream>
@@ -432,6 +433,12 @@ void HttpServer::handle_client(unsigned long long fd) {
     }
 
     // 4) 路由
+    // ---------- /v1 新版前端 API（流式响应会自行写完并关闭 socket） ----------
+    if (v1_handle((unsigned long long)s, method, path, headers, body)) {
+        closesocket(s);
+        return;
+    }
+
     std::string resp_body;
     std::string content_type;
     int status = 200;
