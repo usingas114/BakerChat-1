@@ -5,7 +5,7 @@
 [Setup]
 AppId={{8C4E1A72-3B9D-4E6A-9F1B-2D7C5E8A4B63}
 AppName=BakerChat
-AppVersion=1.1.1
+AppVersion=1.1.2
 AppPublisher=usingas114
 AppPublisherURL=https://github.com/usingas114/BakerChat-1
 AppSupportURL=https://github.com/usingas114/BakerChat-1/issues
@@ -14,7 +14,7 @@ DefaultDirName={localappdata}\BakerChat
 DefaultGroupName=BakerChat
 UninstallDisplayIcon={app}\BakerChat.exe
 OutputDir=output
-OutputBaseFilename=BakerChat_Setup_v1.1.1
+OutputBaseFilename=BakerChat_Setup_v1.1.2
 SetupIconFile=incon.ico
 Compression=lzma2
 SolidCompression=yes

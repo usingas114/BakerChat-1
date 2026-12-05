@@ -97,6 +97,8 @@ const CharEntry kChars[] = {
     { "junwei", "骏卫" }, { "lifeng", "黎风" }, { "niefeisi", "聂菲斯" },
     { "adaxier", "阿达希尔" }, { "tifuluosi", "提弗洛斯" }, { "si", "祀" },
     { "ailisha", "艾莉莎" }, { "minghe", "明河" }, { "puqiena", "噗切娜" },
+    { "masachika", "久世政近" }, { "tatsuya", "剑崎统也" }, { "yuki", "周防有希" },
+    { "ayano", "君嶋绫乃" }, { "chisaki", "更科茅咲" }, { "maria", "玛利亚" },
 };
 
 std::string slug_to_name(const std::string& slug) {
@@ -515,7 +517,21 @@ void ensure_loaded_locked() {
         << data_backup_path() << std::endl;
 }
 
+// 写盘前留一份快照：12 个滚动槽位（每 5 分钟一个），约保留最近 1 小时。
+// 目的：误删目录 / 写坏文件 / 进程崩溃时，数据仍可找回。
+void snapshot_before_save_locked() {
+    const std::string path = data_file_path();
+    std::string prev = read_file(path);
+    if (prev.empty()) return;
+    const long long secs = (long long)std::time(nullptr);
+    const int slot = (int)((secs / 300) % 12);
+    char name[64] = { 0 };
+    sprintf_s(name, "\\backups\\conversations-%02d.json", slot);
+    write_file(data_dir_path() + name, prev);
+}
+
 void save_locked() {
+    snapshot_before_save_locked();
     json root;
     root["version"] = kDataVersion;
     json arr = json::array();

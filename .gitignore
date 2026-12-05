@@ -379,3 +379,8 @@ dist/*.ilk
 # 本地格式化工具与输出
 .tools/
 _formatted/
+
+# 本地聊天数据（含对话内容，勿提交/勿打包）
+data/
+dist/data/
+BakerChat-release/BakerChat/data/
