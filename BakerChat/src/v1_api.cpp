@@ -99,6 +99,8 @@ const CharEntry kChars[] = {
     { "ailisha", "艾莉莎" }, { "minghe", "明河" }, { "puqiena", "噗切娜" },
     { "masachika", "久世政近" }, { "tatsuya", "剑崎统也" }, { "yuki", "周防有希" },
     { "ayano", "君嶋绫乃" }, { "chisaki", "更科茅咲" }, { "maria", "玛利亚" },
+    { "claude", "Claude娘" }, { "gpt", "GPT娘" }, { "deepseek", "大肥鱼" },
+    { "gemini", "Gemini娘" }, { "kimi", "Kimi娘" }, { "qwen", "通义千问娘" },
 };
 
 std::string slug_to_name(const std::string& slug) {
