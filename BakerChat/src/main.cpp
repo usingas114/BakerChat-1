@@ -11,6 +11,7 @@
 #include "agnes.h"
 
 //#pragma comment(lib, "shellapi.lib")
+#pragma comment(lib, "advapi32.lib")
 
 // ---------- JSON 转义 ----------
 static std::string json_escape(const std::string& s) {
@@ -147,21 +148,135 @@ static bool is_process_elevated() {
     return elevated;
 }
 
-static void open_browser(const char* url) {
-    if (is_process_elevated()) {
-        std::string cmd = std::string("explorer.exe \"") + url + "\"";
-        STARTUPINFOA si{};
-        si.cb = sizeof(si);
-        PROCESS_INFORMATION pi{};
-        if (CreateProcessA(NULL, &cmd[0], NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
-            CloseHandle(pi.hProcess);
-            CloseHandle(pi.hThread);
-            std::cout << "[Main] 检测到管理员权限，已通过资源管理器以普通权限打开浏览器" << std::endl;
-            return;
-        }
-        std::cout << "[Main] 以普通权限转交失败，回退为直接打开" << std::endl;
+static std::wstring u8_to_w(const std::string& s) {
+    if (s.empty()) return L"";
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
+    if (n <= 0) return L"";
+    std::wstring w(n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &w[0], n);
+    return w;
+}
+
+// 有些 API（CreateProcessWithTokenW）需要特权处于"已启用"状态，
+// 而进程令牌里的特权默认是 disabled，必须显式开启。
+static bool enable_privilege(const wchar_t* name) {
+    HANDLE token = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(),
+        TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) return false;
+    LUID luid{};
+    if (!LookupPrivilegeValueW(NULL, name, &luid)) { CloseHandle(token); return false; }
+    TOKEN_PRIVILEGES tp{};
+    tp.PrivilegeCount = 1;
+    tp.Privileges[0].Luid = luid;
+    tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    BOOL ok = AdjustTokenPrivileges(token, FALSE, &tp, sizeof(tp), NULL, NULL);
+    DWORD err = GetLastError();
+    CloseHandle(token);
+    return ok && err == ERROR_SUCCESS;
+}
+
+// 用"桌面 shell 用户"的令牌启动浏览器。
+// 提权进程直接 ShellExecute 会把浏览器也提权（Edge/Chrome 会弹“现有实例以提升权限运行”）；
+// 而 explorer.exe <url> 在提权上下文里经常被已有 explorer 实例吞掉，URL 根本不会转发
+// （表现为浏览器不弹出、也没有任何提示）。这里取 shell 进程的令牌，
+// CreateProcessWithTokenW 以普通用户权限执行 start。
+static bool launch_as_shell_user(const std::string& url) {
+    HWND shell = GetShellWindow();
+    if (!shell) { std::cout << "[Main]   取 shell 窗口失败" << std::endl; return false; }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(shell, &pid);
+    if (!pid) { std::cout << "[Main]   取 shell 进程失败" << std::endl; return false; }
+
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) {
+        std::cout << "[Main]   打开 shell 进程失败 err=" << GetLastError() << std::endl;
+        return false;
     }
-    ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL);
+    HANDLE tok = NULL;
+    BOOL ok = OpenProcessToken(proc, TOKEN_DUPLICATE | TOKEN_QUERY, &tok);
+    CloseHandle(proc);
+    if (!ok) {
+        std::cout << "[Main]   读取 shell 令牌失败 err=" << GetLastError() << std::endl;
+        return false;
+    }
+
+    HANDLE dup = NULL;
+    ok = DuplicateTokenEx(tok, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenPrimary, &dup);
+    CloseHandle(tok);
+    if (!ok) {
+        std::cout << "[Main]   复制令牌失败 err=" << GetLastError() << std::endl;
+        return false;
+    }
+
+    std::wstring cmd = L"cmd.exe /c start \"\" \"" + u8_to_w(url) + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.lpDesktop = (LPWSTR)L"winsta0\\default";
+    PROCESS_INFORMATION pi{};
+    enable_privilege(SE_IMPERSONATE_NAME);      // CreateProcessWithTokenW 需要
+    ok = CreateProcessWithTokenW(dup, LOGON_WITH_PROFILE, NULL, &cmd[0], 0, NULL, NULL, &si, &pi);
+    DWORD err = GetLastError();
+    if (!ok) {
+        std::cout << "[Main]   CreateProcessWithTokenW 失败 err=" << err << "，改试 CreateProcessAsUser" << std::endl;
+        enable_privilege(SE_ASSIGNPRIMARYTOKEN_NAME);
+        enable_privilege(SE_INCREASE_QUOTA_NAME);
+        ok = CreateProcessAsUserW(dup, NULL, &cmd[0], NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+        err = GetLastError();
+        if (!ok) {
+            std::cout << "[Main]   CreateProcessAsUser 失败 err=" << err << std::endl;
+            CloseHandle(dup);
+            return false;
+        }
+    }
+    CloseHandle(dup);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
+static void copy_to_clipboard(const std::string& text) {
+    if (!OpenClipboard(NULL)) return;
+    EmptyClipboard();
+    std::wstring w = u8_to_w(text);
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (w.size() + 1) * sizeof(wchar_t));
+    if (mem) {
+        void* p = GlobalLock(mem);
+        if (p) {
+            memcpy(p, w.c_str(), (w.size() + 1) * sizeof(wchar_t));
+            GlobalUnlock(mem);
+            SetClipboardData(CF_UNICODETEXT, mem);
+        }
+        else {
+            GlobalFree(mem);
+        }
+    }
+    CloseClipboard();
+}
+
+static void open_browser(const char* url) {
+    std::cout << "[Main] 访问地址: " << url << std::endl;
+
+    if (!is_process_elevated()) {
+        if ((INT_PTR)ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL) > 32) return;
+        std::cout << "[Main] ⚠️ 无法自动打开浏览器，请手动访问上面的地址" << std::endl;
+        return;
+    }
+
+    std::cout << "[Main] 检测到管理员权限，尝试以登录用户权限打开浏览器…" << std::endl;
+    if (launch_as_shell_user(url)) {
+        std::cout << "[Main] 已用登录用户权限打开浏览器" << std::endl;
+        return;
+    }
+
+    // 令牌方式不可用时的兜底：直接打开（可能弹出 Edge 的“以提升权限运行的实例”提示，
+    // 点「是」即可）。地址同时复制到剪贴板，保证用户总能自己粘贴打开。
+    copy_to_clipboard(url);
+    if ((INT_PTR)ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL) > 32) {
+        std::cout << "[Main] 已尝试直接打开（若浏览器提示“以提升权限运行”，请点「是」）" << std::endl;
+    }
+    else {
+        std::cout << "[Main] ⚠️ 无法自动打开浏览器；地址已复制到剪贴板，请手动粘贴访问" << std::endl;
+    }
 }
 
 int main() {
