@@ -964,12 +964,19 @@ std::string run_llm(const Config& cfg, const V1Conv& conv, const std::string& sy
 }
 
 bool load_ready_config(Config& cfg) {
-    if (!load_config(cfg)) return false;
+    ConfigStatus st = ConfigStatus::NoFile;
+    if (!load_config_ex(cfg, st)) return false;
     return !cfg.api_key.empty();
 }
 
-const std::string kNoApiKeyMsg =
-    "尚未配置 API Key，请访问 http://127.0.0.1:8000/setup 配置后再试";
+// 带上具体原因（没文件 / 文件坏了 / 没 Key），方便用户判断是"没配"还是"配了但丢了"
+std::string no_key_message() {
+    Config tmp;
+    ConfigStatus st = ConfigStatus::NoFile;
+    load_config_ex(tmp, st);
+    return std::string("尚未配置有效的 API Key（settings.dat: ")
+        + config_status_name(st) + "），请访问 http://127.0.0.1:8000/setup 配置后再试";
+}
 
 // ===================== 群聊主持人（轻量 LLM 判定，省 token） =====================
 
@@ -1785,7 +1792,7 @@ void handle_messages_post(SOCKET s, const std::string& conv_id, const std::strin
 
     Config cfg;
     if (!load_ready_config(cfg)) {
-        send_error(s, 502, "no_api_key", kNoApiKeyMsg);
+        send_error(s, 502, "no_api_key", no_key_message());
         return;
     }
 
@@ -1900,7 +1907,7 @@ void handle_messages_stream(SOCKET s, const std::string& conv_id, const std::str
     if (generate && !cfg_ok) {
         set_nodelay(s);
         sse_headers(s);
-        sse_event(s, "error", json{ {"code","no_api_key"}, {"message", kNoApiKeyMsg} });
+        sse_event(s, "error", json{ {"code","no_api_key"}, {"message", no_key_message()} });
         return;
     }
 
@@ -1987,7 +1994,7 @@ void handle_continue(SOCKET s, const std::string& conv_id, const std::string& bo
     }
     Config cfg;
     if (!load_ready_config(cfg)) {
-        send_error(s, 502, "no_api_key", kNoApiKeyMsg);
+        send_error(s, 502, "no_api_key", no_key_message());
         return;
     }
 
@@ -2092,7 +2099,7 @@ void handle_next(SOCKET s, const std::string& conv_id, const std::string& body) 
 
     Config cfg;
     if (!load_ready_config(cfg)) {
-        send_error(s, 502, "no_api_key", kNoApiKeyMsg);
+        send_error(s, 502, "no_api_key", no_key_message());
         return;
     }
 

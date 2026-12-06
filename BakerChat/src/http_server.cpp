@@ -258,7 +258,7 @@ static const char* SETUP_HTML = R"HTML(<!doctype html>
          placeholder="https://api.example.com/v1" autocomplete="off" spellcheck="false">
 
   <label>API 密钥</label>
-  <input id="key" type="password" placeholder="sk-..." autocomplete="off" spellcheck="false">
+  <input id="key" type="password" placeholder="sk-...（已保存过可留空，沿用原 Key）" autocomplete="off" spellcheck="false">
 
   <label>模型</label>
   <input id="model" type="text" list="modelList" placeholder="模型 ID"
@@ -347,7 +347,7 @@ async function save() {
   const msg = document.getElementById('msg');
   const btn = document.getElementById('btn');
 
-  if (!key) { msg.className = 'err'; msg.textContent = '❌ 请输入 API 密钥'; return; }
+  // 允许留空：后端会沿用已保存的 Key（改模型/服务商时不必重输）
   if (provider === 'custom' && !base_url) {
     msg.className = 'err'; msg.textContent = '❌ 自定义模式必须填写 Base URL'; return;
   }
@@ -398,13 +398,31 @@ async function loadCurrentConfig() {
     const r = await fetch('/setup/config', { cache: 'no-store' });
     if (!r.ok) return;
     const c = await r.json();
-    if (!c || !c.ok) return;
+    const msg = document.getElementById('msg');
+    if (!c || !c.ok) {
+      // 明确区分"没配置"和"配置坏了"，避免用户以为 Key 没保存上而反复重填
+      const WHY = {
+        no_file: '尚未检测到配置文件，请填写后保存。',
+        empty_file: '配置文件存在但为空（上次写入可能被拦截），请重新填写保存。',
+        decrypt_failed: '配置文件损坏或无法解密，请重新填写保存（会覆盖旧文件）。',
+        no_key: '配置文件缺少 API Key，请补填后保存。'
+      };
+      if (msg) {
+        msg.className = 'info';
+        msg.textContent = 'ℹ️ ' + (WHY[c && c.status] || '尚未配置。');
+      }
+      return;
+    }
     if (c.provider) document.getElementById('provider').value = c.provider;
     if (c.region) document.getElementById('region').value = c.region;
     onProviderChange();   // 依据服务商刷新模型候选与显隐
     if (c.base_url) document.getElementById('base_url').value = c.base_url;
     if (c.model) document.getElementById('model').value = c.model;
     if (c.host_model) document.getElementById('host_model').value = c.host_model;
+    if (msg) {
+      msg.className = 'ok';
+      msg.textContent = '✅ 已检测到已保存的配置（Key 已隐藏；只改模型可留空密钥直接保存）';
+    }
   } catch (e) {
     console.warn('[Setup] 当前配置读取失败，按默认表单显示', e);
   }
@@ -487,17 +505,35 @@ void HttpServer::handle_client(unsigned long long fd) {
         if (region.empty()) region = "cn";
         if (model.empty())  model = default_model_for(provider);   // 按所选厂商补默认模型
 
-        log_http("POST /setup/save  (provider=" + provider + ", model=" + model + ")");
+        // 允许只改模型/服务商而不重新输入 Key：表单留空时沿用已保存的 Key
+        Config prev;
+        ConfigStatus prev_st = ConfigStatus::NoFile;
+        bool has_prev = load_config_ex(prev, prev_st);
+        bool reused_key = false;
+        if (key.empty() && has_prev) {
+            key = prev.api_key;
+            reused_key = true;
+        }
+        if (host_model.empty() && has_prev) host_model = prev.host_model;
+
+        log_http("POST /setup/save  (provider=" + provider + ", model=" + model
+            + (reused_key ? ", 沿用已保存的 Key" : "") + ")");
 
         if (key.empty()) {
-            resp_body = "{\"ok\":false,\"error\":\"密钥为空\"}";
+            resp_body = std::string("{\"ok\":false,\"error\":\"尚未填写 API Key")
+                + "（settings.dat: " + config_status_name(prev_st) + "）\"}";
         }
         else if (model.empty()) {
             resp_body = "{\"ok\":false,\"error\":\"请填写模型名称\"}";
         }
         else {
+            // 沿用旧 Key 且其它参数没变时跳过联网验证，避免每次改设置都多打一次 API
+            bool unchanged = reused_key && has_prev
+                && prev.provider == provider && prev.base_url == base_url
+                && prev.model == model && prev.region == region;
             std::string err;
-            if (test_llm_key(key, provider, base_url, region, model, err)) {
+            bool verified = unchanged ? true : test_llm_key(key, provider, base_url, region, model, err);
+            if (verified) {
                 Config c;
                 c.api_key = key;
                 c.provider = provider;
@@ -507,10 +543,10 @@ void HttpServer::handle_client(unsigned long long fd) {
                 c.host_model = host_model;
                 if (save_config(c)) {
                     resp_body = "{\"ok\":true}";
-                    log_http("✅ 配置已保存");
+                    log_http(std::string("✅ 配置已保存") + (reused_key ? "（沿用原 Key）" : ""));
                 }
                 else {
-                    resp_body = "{\"ok\":false,\"error\":\"写入文件失败\"}";
+                    resp_body = "{\"ok\":false,\"error\":\"写入文件失败（写后校验未通过，请检查目录权限或杀软拦截）\"}";
                 }
             }
             else {
@@ -550,15 +586,18 @@ void HttpServer::handle_client(unsigned long long fd) {
     else if (method == "GET" && path == "/setup/config") {
         content_type = "application/json; charset=utf-8";
         Config cfg;
-        if (load_config(cfg)) {
-            resp_body = "{\"ok\":true,\"provider\":\"" + json_escape(cfg.provider)
+        ConfigStatus st = ConfigStatus::NoFile;
+        if (load_config_ex(cfg, st)) {
+            resp_body = "{\"ok\":true,\"status\":\"ok\",\"has_key\":true,\"provider\":\"" + json_escape(cfg.provider)
                 + "\",\"region\":\"" + json_escape(cfg.region)
                 + "\",\"base_url\":\"" + json_escape(cfg.base_url)
                 + "\",\"model\":\"" + json_escape(cfg.model)
                 + "\",\"host_model\":\"" + json_escape(cfg.host_model) + "\"}";
         }
         else {
-            resp_body = "{\"ok\":false}";
+            // 明确告诉前端是"没有文件"还是"文件坏了"，避免用户反复填 Key
+            resp_body = std::string("{\"ok\":false,\"has_key\":false,\"status\":\"")
+                + config_status_name(st) + "\"}";
         }
     }
     // ---------- 静态文件 (GET) ----------

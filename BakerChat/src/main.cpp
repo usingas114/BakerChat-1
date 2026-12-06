@@ -131,6 +131,39 @@ static std::string load_character_prompt(const std::string& base,
 
     return system_prompt;
 }
+// ---------- 以普通权限打开浏览器 ----------
+// 程序若以管理员身份运行，直接 ShellExecute 会把浏览器也拉成提权实例，
+// 而系统里通常已经有一个普通权限的 Edge/Chrome 在跑，于是弹出
+// “Microsoft Edge 未响应，因为现有实例正在以提升的权限运行”。
+// 走 explorer.exe 转交，浏览器就会以当前登录用户的普通权限启动。
+static bool is_process_elevated() {
+    HANDLE token = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    TOKEN_ELEVATION elevation{};
+    DWORD size = sizeof(elevation);
+    bool elevated = GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &size)
+        && elevation.TokenIsElevated != 0;
+    CloseHandle(token);
+    return elevated;
+}
+
+static void open_browser(const char* url) {
+    if (is_process_elevated()) {
+        std::string cmd = std::string("explorer.exe \"") + url + "\"";
+        STARTUPINFOA si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        if (CreateProcessA(NULL, &cmd[0], NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            std::cout << "[Main] 检测到管理员权限，已通过资源管理器以普通权限打开浏览器" << std::endl;
+            return;
+        }
+        std::cout << "[Main] 以普通权限转交失败，回退为直接打开" << std::endl;
+    }
+    ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL);
+}
+
 int main() {
     //system("pacong.exe");
     SetConsoleOutputCP(CP_UTF8);
@@ -142,14 +175,33 @@ int main() {
     std::cout << "[Main] web 目录: " << web_root << std::endl;
 
     Config startup_cfg;
-    bool has_cfg_at_start = load_config(startup_cfg);
+    ConfigStatus startup_status = ConfigStatus::NoFile;
+    bool has_cfg_at_start = load_config_ex(startup_cfg, startup_status);
     if (has_cfg_at_start) {
         std::cout << "[Main] 已加载配置（区域 " << startup_cfg.region
             << "，模型 " << startup_cfg.model
             << "，Key 长度 " << startup_cfg.api_key.size() << "）" << std::endl;
     }
     else {
-        std::cout << "[Main] 未检测到 API Key，将引导用户配置" << std::endl;
+        // 区分"没有文件"与"文件在但读不出来"，避免误判成未配置而让用户反复填 Key
+        switch (startup_status) {
+        case ConfigStatus::NoFile:
+            std::cout << "[Main] 尚未配置：没有找到 config\\settings.dat，将引导用户配置" << std::endl;
+            break;
+        case ConfigStatus::EmptyFile:
+            std::cout << "[Main] 配置异常：settings.dat 存在但为空，将引导重新配置" << std::endl;
+            break;
+        case ConfigStatus::DecryptFailed:
+            std::cout << "[Main] 配置异常：settings.dat 无法解密（可能损坏或来自旧版本），"
+                "将引导重新配置（原文件保留）" << std::endl;
+            break;
+        case ConfigStatus::NoKey:
+            std::cout << "[Main] 配置异常：settings.dat 可读但缺少 api_key，将引导重新配置" << std::endl;
+            break;
+        default:
+            std::cout << "[Main] 尚未配置 API Key，将引导用户配置" << std::endl;
+            break;
+        }
     }
 
     HttpServer server(8000, web_root);
@@ -158,9 +210,12 @@ int main() {
         std::cout << "[Chat] 收到: " << body.substr(0, 200) << std::endl;
 
         Config cfg;
-        bool has_cfg = load_config(cfg);
+        ConfigStatus st = ConfigStatus::NoFile;
+        bool has_cfg = load_config_ex(cfg, st);
         if (!has_cfg || cfg.api_key.empty()) {
-            return "{\"reply\":\"⚠️ 尚未配置 API Key，请访问 http://127.0.0.1:8000/setup 进行配置。\",\"mood\":null}";
+            std::string why = config_status_name(st);
+            return "{\"reply\":\"⚠️ 尚未配置 API Key（settings.dat: " + why
+                + "），请访问 http://127.0.0.1:8000/setup 进行配置。\",\"mood\":null}";
         }
 
         std::string user_msg = json_get_str(body, "message");
@@ -225,7 +280,7 @@ int main() {
         while (true) Sleep(1000);
     }
     else {
-        ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL);
+        open_browser(url);
         std::cout << "\n浏览器已打开。按 Enter 退出...\n" << std::endl;
         std::cin.get();
     }

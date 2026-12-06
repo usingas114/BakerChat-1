@@ -173,20 +173,74 @@ std::string decrypt_from_base64(const std::string& b64) {
     return std::string(dec.begin(), dec.end());
 }
 
-bool load_config(Config& out) {
-    std::string path = get_config_path();
-    std::string blob = read_file(path);
-    if (blob.empty()) {
-        std::cout << "[Config] 配置文件不存在或为空: " << path << std::endl;
+const char* config_status_name(ConfigStatus s) {
+    switch (s) {
+    case ConfigStatus::Ok:            return "ok";
+    case ConfigStatus::NoFile:        return "no_file";
+    case ConfigStatus::EmptyFile:     return "empty_file";
+    case ConfigStatus::DecryptFailed: return "decrypt_failed";
+    case ConfigStatus::NoKey:         return "no_key";
+    default:                          return "unknown";
+    }
+}
+
+// 判断文件是否存在（支持中文路径；目录不算）
+static bool file_exists_utf8(const std::string& path) {
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) return false;
+    std::wstring wpath(wlen, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, &wpath[0], wlen);
+    DWORD attr = GetFileAttributesW(wpath.c_str());
+    return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+// 解密后的内容必须像一个配置 JSON，避免把"解出来是乱码"误判成"没有 Key"
+static bool looks_like_config_json(const std::string& s) {
+    return s.find('{') != std::string::npos && s.find("\"api_key\"") != std::string::npos;
+}
+
+static void strip_newlines(std::string& s) {
+    s.erase(std::remove(s.begin(), s.end(), '\n'), s.end());
+    s.erase(std::remove(s.begin(), s.end(), '\r'), s.end());
+}
+
+bool load_config_ex(Config& out, ConfigStatus& st) {
+    st = ConfigStatus::NoFile;
+    const std::string path = get_config_path();
+
+    if (!file_exists_utf8(path)) {
+        std::cout << "[Config] 配置文件不存在: " << path << std::endl;
         return false;
     }
 
-    blob.erase(std::remove(blob.begin(), blob.end(), '\n'), blob.end());
-    blob.erase(std::remove(blob.begin(), blob.end(), '\r'), blob.end());
+    st = ConfigStatus::EmptyFile;
+    std::string blob = read_file(path);
+    if (blob.empty()) {
+        std::cout << "[Config] 配置文件为空: " << path << std::endl;
+        return false;
+    }
 
-    std::string json = decrypt_from_base64(blob);
-    if (json.empty()) {
-        std::cout << "[Config] 解密失败" << std::endl;
+    // 解密失败时重读一次：可能是另一个进程刚写到一半被读到，或杀软短暂占用
+    st = ConfigStatus::DecryptFailed;
+    std::string json;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        std::string clean = blob;
+        strip_newlines(clean);
+        json = decrypt_from_base64(clean);
+        if (looks_like_config_json(json)) break;
+
+        if (attempt == 0) {
+            Sleep(40);
+            blob = read_file(path);
+            if (blob.empty()) {
+                std::cout << "[Config] 配置文件读取为空（重试）: " << path << std::endl;
+                return false;
+            }
+        }
+    }
+    if (!looks_like_config_json(json)) {
+        std::cout << "[Config] 解密失败或内容已损坏（文件存在）: " << path
+            << "  建议删除该文件后重新配置" << std::endl;
         return false;
     }
 
@@ -202,7 +256,19 @@ bool load_config(Config& out) {
     if (out.model.empty())  out.model = default_model_for(out.provider);
     if (out.region.empty()) out.region = "cn";
 
-    return !out.api_key.empty();
+    if (out.api_key.empty()) {
+        st = ConfigStatus::NoKey;
+        std::cout << "[Config] 配置可读，但 api_key 为空: " << path << std::endl;
+        return false;
+    }
+
+    st = ConfigStatus::Ok;
+    return true;
+}
+
+bool load_config(Config& out) {
+    ConfigStatus st = ConfigStatus::NoFile;
+    return load_config_ex(out, st);
 }
 
 bool save_config(const Config& c) {
@@ -228,5 +294,16 @@ bool save_config(const Config& c) {
 
     bool ok = write_file(path, b64);
     std::cout << "[Config] 写入结果: " << (ok ? "成功" : "失败") << std::endl;
+
+    // 写后回读校验：防止"看起来保存成功，实际读不出来"（磁盘/权限/杀软拦截）
+    if (ok) {
+        Config verify;
+        ConfigStatus st = ConfigStatus::NoFile;
+        if (!load_config_ex(verify, st) || verify.api_key != c.api_key) {
+            std::cout << "[Config] ⚠️ 写后校验失败（status=" << config_status_name(st)
+                << "），配置可能未真正保存" << std::endl;
+            ok = false;
+        }
+    }
     return ok;
 }
