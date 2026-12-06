@@ -41,7 +41,7 @@ constexpr int kHistoryLimit = 20;            // 角色回复带的最近消息�
 constexpr int kMaxAiRepliesPerTurn = 6;      // 群聊一轮 AI 发言上限（防前端 200 次 /next 烧 token）
 constexpr int kHostWindow = 12;              // 主持人只看最近 12 条消息
 constexpr int kHostMsgChars = 120;           // 主持人视角每条消息截断 120 字
-constexpr int kHostMaxTokens = 128;          // 主持人 max_tokens
+constexpr int kHostMaxTokens = 192;          // 主持人 max_tokens（128 时中文 JSON 容易被截断）
 constexpr double kHostTemperature = 0.2;     // 主持人 temperature
 constexpr size_t kHostPromptLimit = 1450;    // 主持人 system 目标上限（字）
 constexpr size_t kHostPromptHardLimit = 1500;
@@ -1158,6 +1158,25 @@ std::string json_string_field(const json& j, const char* key) {
     return "";
 }
 
+// 去掉首尾的引号 / 反引号 / 中英文标点：模型常返回「"佩丽卡"。」「佩丽卡。」这类值
+std::string strip_wrapping(std::string s) {
+    s = trim_ws(s);
+    static const char* kAscii = "\"'`,.:;!? ";
+    while (!s.empty() && strchr(kAscii, s.front())) s.erase(0, 1);
+    while (!s.empty() && strchr(kAscii, s.back())) s.pop_back();
+    static const char* kCjk[] = { "。","，","：","；","！","？","“","”","‘","’","（","）","【","】","、","…" };
+    bool changed = true;
+    while (changed && !s.empty()) {
+        changed = false;
+        for (const char* p : kCjk) {
+            const size_t n = strlen(p);
+            if (s.size() >= n && s.compare(0, n, p) == 0) { s.erase(0, n); changed = true; }
+            if (s.size() >= n && s.compare(s.size() - n, n, p) == 0) { s.erase(s.size() - n); changed = true; }
+        }
+    }
+    return s;
+}
+
 HostDecision parse_host_decision(const std::string& raw, const std::vector<std::string>& cands) {
     HostDecision d;
     std::string s = trim_ws(raw);
@@ -1176,7 +1195,27 @@ HostDecision parse_host_decision(const std::string& raw, const std::vector<std::
     // 取第一个 { 到最后一个 }
     auto lb = s.find('{');
     auto rb = s.rfind('}');
-    if (lb == std::string::npos || rb == std::string::npos || rb < lb) return d;
+    // 没有 JSON 时：模型可能只回了一个名字，直接按名字匹配
+    auto try_bare = [&]() -> HostDecision {
+        HostDecision b;
+        std::string bare = strip_wrapping(s);
+        if (bare.empty() || bare.size() > 24) return b;
+        const std::string lower_bare = lower_ascii(bare);
+        if (lower_bare == "end" || bare == "结束" || bare == "本轮结束") {
+            b.kind = HostDecision::End;
+            return b;
+        }
+        for (const auto& cand : cands) {
+            std::string name = slug_to_name(cand);
+            if ((!name.empty() && bare == name) || bare == cand) {
+                b.kind = HostDecision::Next;
+                b.slug = cand;
+                return b;
+            }
+        }
+        return b;
+    };
+    if (lb == std::string::npos || rb == std::string::npos || rb < lb) return try_bare();
     std::string payload = s.substr(lb, rb - lb + 1);
 
     json j;
@@ -1190,10 +1229,10 @@ HostDecision parse_host_decision(const std::string& raw, const std::vector<std::
 
     std::string val;
     for (const char* key : { "next", "speaker", "name", "role" }) {
-        val = trim_ws(json_string_field(j, key));
+        val = strip_wrapping(json_string_field(j, key));
         if (!val.empty()) break;
     }
-    if (val.empty()) return d;
+    if (val.empty()) return try_bare();
 
     const std::string lower = lower_ascii(val);
     if (lower == "end" || val == "结束" || val == "本轮结束" || val == "无" || val == "none") {
@@ -1223,8 +1262,11 @@ HostDecision parse_host_decision(const std::string& raw, const std::vector<std::
     if (count == 1) {
         d.kind = HostDecision::Next;
         d.slug = found;
+        return d;
     }
-    return d;
+
+    // 3) 兜底：整段文本就是一个名字
+    return try_bare();
 }
 
 // ---------- 主持人调用 ----------
@@ -1243,7 +1285,12 @@ HostDecision call_host_judge(const Config& cfg, const V1Conv& conv,
         cfg.base_url, cfg.region, model, kHostMaxTokens, kHostTemperature, err_out);
     if (!err_out.empty()) return HostDecision();
     HostDecision d = parse_host_decision(raw, cands);
-    if (d.kind == HostDecision::Invalid) err_out = "主持人返回无效判定";
+    if (d.kind == HostDecision::Invalid) {
+        err_out = "主持人返回无效判定";
+        // 打出原始返回，便于判断是模型不听话还是解析没覆盖到
+        std::string shown = raw.size() > 200 ? raw.substr(0, 200) + "…" : raw;
+        std::cout << "[v1] 主持人原始返回(" << raw.size() << "B): " << shown << std::endl;
+    }
     return d;
 }
 
@@ -1427,7 +1474,9 @@ void collect_import_convs(const json& pkg, std::vector<ImportedConv>& out) {
                 if (im.text.empty()) continue;
                 ic.messages.push_back(std::move(im));
             }
-            if (!ic.messages.empty()) out.push_back(std::move(ic));
+            // 保留没有消息的会话：后续按"是否已存在"计入 matched，
+            // 前端把 conversations==0 当作播种失败会反复重建会话
+            out.push_back(std::move(ic));
         }
     }
 }
@@ -2231,11 +2280,13 @@ void handle_imports_post(SOCKET s, const std::map<std::string, std::string>& hea
     collect_import_convs(pkg, imported);
     if (imported.empty()) {
         send_json(s, 200, json{ {"ok", true}, {"conversations", 0},
+            {"imported", 0}, {"matched", 0}, {"duplicate", false},
             {"messages", 0}, {"truncated", false} });
         return;
     }
 
     size_t imported_convs = 0;
+    size_t matched_convs = 0;   // 命中的既有会话（重复导入 / 空消息）
     size_t imported_msgs = 0;
     bool truncated = false;
     {
@@ -2246,13 +2297,8 @@ void handle_imports_post(SOCKET s, const std::map<std::string, std::string>& hea
         const size_t conv_budget = std::min(imported.size(), kMaxImportConversations);
         if (imported.size() > conv_budget) truncated = true;
 
-        for (size_t i = 0; i < conv_budget; ++i) {
-            if (imported_msgs >= kMaxImportMessages) { truncated = true; break; }
-            const ImportedConv& ic = imported[i];
-            const std::string key = import_key_for(ic);
-            if (g_import_keys.count(key)) continue;   // 幂等：这份内容已经导入过
-
-            V1Conv* target = nullptr;
+        // 按身份找已有会话（群：成员集合一致；单聊：角色 slug 一致）
+        auto find_target = [&](const ImportedConv& ic) -> V1Conv* {
             if (ic.kind == "group") {
                 std::set<std::string> want(ic.member_slugs.begin(), ic.member_slugs.end());
                 V1Conv* fallback = nullptr;
@@ -2263,15 +2309,31 @@ void handle_imports_post(SOCKET s, const std::map<std::string, std::string>& hea
                         if (!want.count(m)) { same = false; break; }
                     }
                     if (!same) continue;
-                    if (c.title == ic.name) { target = &c; break; }
+                    if (c.title == ic.name) return &c;
                     if (!fallback) fallback = &c;
                 }
-                if (!target) target = fallback;
+                return fallback;
             }
-            else {
-                for (auto& c : g_convs) {
-                    if (c.mode == "single" && c.character_id == ic.slug) { target = &c; break; }
-                }
+            for (auto& c : g_convs) {
+                if (c.mode == "single" && c.character_id == ic.slug) return &c;
+            }
+            return nullptr;
+        };
+
+        for (size_t i = 0; i < conv_budget; ++i) {
+            if (imported_msgs >= kMaxImportMessages) { truncated = true; break; }
+            const ImportedConv& ic = imported[i];
+            const std::string key = import_key_for(ic);
+            V1Conv* target = find_target(ic);
+
+            // 已经导入过：返回"已存在"而不是 0。
+            // 前端把 conversations==0 视为播种失败，会重新建会话，导致群聊被反复创建。
+            if (g_import_keys.count(key)) { matched_convs++; continue; }
+
+            // 没有消息的会话：后端已有同身份会话就算命中，避免前端反复重试
+            if (ic.messages.empty()) {
+                if (target) matched_convs++;
+                continue;
             }
 
             bool created_now = false;
@@ -2315,17 +2377,41 @@ void handle_imports_post(SOCKET s, const std::map<std::string, std::string>& hea
             }
             g_import_keys.insert(key);
             imported_convs++;
+
+            // 群聊播种成功后，清掉同成员的空壳群（前端播种前会先建一个临时群）
+            if (target->mode == "group" && !target->members.empty()) {
+                const std::string keep_id = target->id;
+                const size_t keep_n = target->members.size();
+                const std::set<std::string> keep_members(target->members.begin(), target->members.end());
+                const long long now = now_ms();
+                for (auto it = g_convs.begin(); it != g_convs.end(); ) {
+                    if (it->id == keep_id || it->mode != "group" || !it->messages.empty()
+                        || it->members.size() != keep_n) { ++it; continue; }
+                    bool same = true;
+                    for (const auto& m : it->members) {
+                        if (!keep_members.count(m)) { same = false; break; }
+                    }
+                    if (same && (now - it->created_at) < 10LL * 60 * 1000) it = g_convs.erase(it);
+                    else ++it;
+                }
+            }
         }
 
         save_locked();
         save_import_keys_locked();
     }
 
-    std::cout << "[v1] imports 完成: 会话 " << imported_convs
+    std::cout << "[v1] imports 完成: 新建会话 " << imported_convs
+        << " / 命中已有 " << matched_convs
         << " / 消息 " << imported_msgs << (truncated ? "（已截断）" : "") << std::endl;
     json out;
     out["ok"] = true;
-    out["conversations"] = (int)imported_convs;
+    // conversations 是"本次涉及的会话数"（新建 + 已存在）。
+    // 前端只要 >0 就认为播种成功；返回 0 会让它以为失败并反复重建会话。
+    out["conversations"] = (int)(imported_convs + matched_convs);
+    out["imported"] = (int)imported_convs;
+    out["matched"] = (int)matched_convs;
+    out["duplicate"] = (imported_convs == 0 && matched_convs > 0);
     out["messages"] = (int)imported_msgs;
     out["truncated"] = truncated;
     send_json(s, 200, out);
