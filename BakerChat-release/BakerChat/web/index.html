@@ -2,6 +2,27 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <!-- 本地版：应用内公告/开屏提示只在首次启动提醒一次，之后不再请求公告接口
+         （正文说明应用对公告读取失败是静默跳过的，所以这里直接拒绝该请求） -->
+    <script>
+      (function () {
+        try {
+          var KEY = 'baker-announcement-shown-v1';
+          if (!localStorage.getItem(KEY)) {
+            localStorage.setItem(KEY, '1');   // 首次：放行，正常拉取并弹出
+            return;
+          }
+          var orig = window.fetch;
+          window.fetch = function (input, init) {
+            var url = typeof input === 'string' ? input : (input && input.url) || '';
+            if (url.indexOf('notice.peilika.beer') >= 0) {
+              return Promise.reject(new TypeError('announcement disabled'));
+            }
+            return orig.apply(this, arguments);
+          };
+        } catch (e) { /* 忽略：不影响主流程 */ }
+      })();
+    </script>
     <!-- viewport-fit=cover 让 env(safe-area-inset-*) 生效；interactive-widget=resizes-content
          配合 APK 的 adjustResize，键盘弹出时输入框才不会被挡住。刻意不用 resizes-visual：
          它保持布局视口全高，会与 adjustResize 打架（表现为键盘挡住输入框或整体上移）。 -->
