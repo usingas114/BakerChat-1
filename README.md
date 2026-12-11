@@ -16,6 +16,8 @@
 | 硅基流动 |https://cloud.siliconflow.cn/（国内站） |deepseek-ai/DeepSeek-V4.1-Flash |
 | 通义千问 (DashScope) | https://www.aliyun.com/product/bailian | qwen-plus |
 | 自定义（OpenAI 兼容） |需自行提供 |需自行提供|
+
+
 用户下载本产品将自行提供模型所消耗费用，本产品将不进行二次收费
 
 
