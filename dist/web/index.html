@@ -637,7 +637,7 @@
         /**
          * Push progress from the current value to 100
          *
-         * Previously it called paint(100) directly: on a fast load it jumped from 20% to 100% in one frame, looking like"shot to the end"。
+         * Previously it called paint(100) directly: on a fast load it jumped from 20% to 100% in one frame, looking like "shot to the end".
          * Now a 750 ms curve, smooth at both ends, catches up; on slow loads it just wraps up.
          */
         function climbToFull(done) {
