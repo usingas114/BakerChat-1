@@ -1,11 +1,14 @@
-; BakerChat 安装包脚本（Inno Setup 7）
-; 说明：源路径均相对于本 .iss 所在目录（仓库根）。
-;       dist\config（API 密钥 settings.dat）与各类本机构建/编辑器文件不入包。
+; BakerChat installer script (Inno Setup 7)
+; All source paths are relative to the repository root (the folder containing
+; this .iss file).
+; dist\config (API key / settings.dat) and local build or editor files are
+; intentionally not packaged.
 
 [Setup]
 AppId={{8C4E1A72-3B9D-4E6A-9F1B-2D7C5E8A4B63}
 AppName=BakerChat
-AppVersion=1.1.3
+AppVersion=1.1.4
+AppVerName=BakerChat 1.1.4 (English)
 AppPublisher=usingas114
 AppPublisherURL=https://github.com/usingas114/BakerChat-1
 AppSupportURL=https://github.com/usingas114/BakerChat-1/issues
@@ -14,7 +17,7 @@ DefaultDirName={localappdata}\BakerChat
 DefaultGroupName=BakerChat
 UninstallDisplayIcon={app}\BakerChat.exe
 OutputDir=output
-OutputBaseFilename=BakerChat_Setup_v1.1.3
+OutputBaseFilename=BakerChat_Setup_v1.1.4
 SetupIconFile=incon.ico
 Compression=lzma2
 SolidCompression=yes
@@ -24,18 +27,19 @@ ArchitecturesAllowed=x64compatible
 WizardStyle=modern
 
 [Languages]
-Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-; ---------- 运行时 ----------
+; ---------- runtime ----------
 Source: "dist\BakerChat.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\web\*"; DestDir: "{app}\web"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "dist\prompts\*"; DestDir: "{app}\prompts"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "README.md"; DestDir: "{app}"; Flags: ignoreversion
 
-; ---------- 源码 ----------
+; ---------- source code ----------
 Source: "BakerChat\*"; DestDir: "{app}\src\BakerChat"; \
     Flags: ignoreversion recursesubdirs createallsubdirs; \
     Excludes: "*.user,obj\*,.vs\*,.vscode\*"
@@ -48,17 +52,17 @@ Source: "pack.bat"; DestDir: "{app}\src"; Flags: ignoreversion
 Source: "pacong.spec"; DestDir: "{app}\src"; Flags: ignoreversion
 Source: "incon.ico"; DestDir: "{app}\src"; Flags: ignoreversion
 
-; ---------- 设置页图标 ----------
+; ---------- icons ----------
 Source: "incon.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Dirs]
-; 只创建空目录，绝不携带 dist\config 下的密钥文件
+; Create only an empty directory: never ship the dist\config API key file.
 Name: "{app}\config"
 
 [Icons]
 Name: "{group}\BakerChat"; Filename: "{app}\BakerChat.exe"; IconFilename: "{app}\incon.ico"
-Name: "{group}\源码目录"; Filename: "{app}\src"
-Name: "{group}\卸载 BakerChat"; Filename: "{uninstallexe}"
+Name: "{group}\Source code"; Filename: "{app}\src"
+Name: "{group}\Uninstall BakerChat"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\BakerChat"; Filename: "{app}\BakerChat.exe"; IconFilename: "{app}\incon.ico"; Tasks: desktopicon
 
 [Run]

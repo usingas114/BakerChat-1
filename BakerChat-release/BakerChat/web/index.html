@@ -2,14 +2,14 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <!-- 本地版：应用内公告/开屏提示只在首次启动提醒一次，之后不再请求公告接口
-         （正文说明应用对公告读取失败是静默跳过的，所以这里直接拒绝该请求） -->
+    <!-- Local edition: the in-app notice / splash prompt is shown only once on first launch; afterwards the notice endpoint is never requested
+         (the app silently skips notice read failures, so here the request is rejected outright) -->
     <script>
       (function () {
         try {
           var KEY = 'baker-announcement-shown-v1';
           if (!localStorage.getItem(KEY)) {
-            localStorage.setItem(KEY, '1');   // 首次：放行，正常拉取并弹出
+            localStorage.setItem(KEY, '1');   // First launch: allow it, fetch and show normally
             return;
           }
           var orig = window.fetch;
@@ -20,21 +20,21 @@
             }
             return orig.apply(this, arguments);
           };
-        } catch (e) { /* 忽略：不影响主流程 */ }
+        } catch (e) { /* ignore: must not break the main flow */ }
       })();
     </script>
-    <!-- viewport-fit=cover 让 env(safe-area-inset-*) 生效；interactive-widget=resizes-content
-         配合 APK 的 adjustResize，键盘弹出时输入框才不会被挡住。刻意不用 resizes-visual：
-         它保持布局视口全高，会与 adjustResize 打架（表现为键盘挡住输入框或整体上移）。 -->
+    <!-- viewport-fit=cover enables env(safe-area-inset-*); interactive-widget=resizes-content
+         works with the APK's adjustResize so the keyboard does not cover the input box. resizes-visual is deliberately not used:
+         it keeps the layout viewport full height and fights adjustResize (the keyboard covers the input or the page shifts up). -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
-    <title>//BAKER/会话消息</title>
+    <title>//BAKER/Chat</title>
     <link rel="icon" type="image/webp" href="./favicon-black.webp" media="(prefers-color-scheme: light)" />
     <link rel="icon" type="image/webp" href="./favicon-white.webp" media="(prefers-color-scheme: dark)" />
-    <!-- 字体刻意不 preload：4.12MB 的 woff2 会挤占首屏；@font-face 已用 font-display: swap，
-         文字先用系统字体渲染，就绪后自动替换。main.ts 也只做挂载后的后台预热。 -->
-    <!-- 启动层与启动失败页的样式内联在这里：Vue 挂载前构建产物 CSS 还没生效，
-         所以只用纯 CSS + 系统字体 + 一段内联脚本，不依赖构建产物。
-         启动层刻意放在 #app 外面：app.mount() 只替换 #app，启动层要活到黄幕擦完再自己移除。 -->
+    <!-- Fonts are deliberately not preloaded: the 4.12 MB woff2 would crowd out the first paint; @font-face already uses font-display: swap,
+         text renders in a system font first and is replaced when ready. main.ts only pre-warms after mount. -->
+    <!-- Styles for the boot layer and boot-error page are inlined here: before Vue mounts the built CSS is not active,
+         so everything uses plain CSS + system fonts + one inline script and depends on no build output.
+         The boot layer deliberately lives outside #app: app.mount() only replaces #app, and the boot layer must survive until the yellow wipe finishes, then remove itself. -->
     <style>
       html,
       body {
@@ -48,9 +48,9 @@
         height: 100%;
       }
 
-      /* ---- 启动层（版式取自终末地官网加载层）----
-         --u 是版式基准单位（横屏按 2560×1440、竖屏按 1080×1920 缩放），由内联脚本写入；
-         --p 是进度百分比。图片地址也在脚本里用运行时 URL 注入（构建不会改写它们）。 */
+      /* ---- Boot layer (layout taken from the Endfield official site loading screen) ----
+         --u is the layout base unit (horizontal scales from 2560x1440, vertical from 1080x1920), written by the inline script;
+         --p is the progress percentage. Image URLs are injected at runtime in the script too (the build never rewrites them). */
       .boot {
         position: fixed;
         top: 0;
@@ -68,7 +68,7 @@
         font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
           "Helvetica Neue", Arial, "Microsoft YaHei", sans-serif;
         -webkit-font-smoothing: antialiased;
-        /* 启动层只是画面：不拦点击，黄幕退场期间底下的界面已经可用 */
+        /* The boot layer is only visuals: it does not block clicks, and the UI beneath is already usable during the yellow wipe */
         pointer-events: none;
       }
 
@@ -77,7 +77,7 @@
         transition: opacity 0.5s ease;
       }
 
-      /* 角色名牌（512×512 透明立绘） */
+      /* Character name plate (512x512 transparent portrait) */
       .boot__plate {
         position: absolute;
         left: 64.453125%;
@@ -98,7 +98,7 @@
         -webkit-user-drag: none;
       }
 
-      /* 标记组 + 分隔线 + 大招语音 */
+      /* Mark group + divider + ultimate voice line */
       .boot__deco {
         position: absolute;
         left: 64.453125%;
@@ -149,7 +149,7 @@
         background-repeat: no-repeat;
       }
 
-      /* 进度：竖条 + 贴着条尖的百分比 */
+      /* Progress: vertical bar + percentage pinned to the bar tip */
       .boot__progress {
         position: absolute;
         left: 0;
@@ -184,7 +184,7 @@
         line-height: 1;
       }
 
-      /* 数字上方那一小截黄色刻度块 */
+      /* The small yellow tick block above the number */
       .boot__value::before {
         content: "";
         position: absolute;
@@ -217,7 +217,7 @@
         white-space: nowrap;
       }
 
-      /* 上方两条灰色小竖块 */
+      /* Two small gray vertical blocks above */
       .boot__updating::before {
         content: "";
         display: block;
@@ -232,7 +232,7 @@
         );
       }
 
-      /* 离场黄幕 */
+      /* Exit yellow wipe */
       .boot__wipe {
         position: absolute;
         top: 0;
@@ -268,7 +268,7 @@
         }
       }
 
-      /* ---- 竖屏 ---- */
+      /* ---- Portrait orientation ---- */
       @media (orientation: portrait) {
         .boot__plate {
           left: 50%;
@@ -284,7 +284,7 @@
           bottom: calc(var(--u) * 5.75);
         }
 
-        /* 竖屏没位置摆那块灰色标记，官网也把它藏了 */
+        /* No room for the gray mark in portrait, so the official site hides it too */
         .boot__triangles {
           display: none;
         }
@@ -345,7 +345,7 @@
         }
       }
 
-      /* ---- 启动失败页（由 main.ts 的 renderBootError 渲染）---- */
+      /* ---- Boot error page (rendered by main.ts renderBootError) ---- */
       .boot-error {
         position: fixed;
         top: 0;
@@ -411,7 +411,7 @@
         text-align: left;
       }
 
-      /* 切角 = 可点：底部右侧缺一角；直角块一律不可点 */
+      /* Cut corner = clickable: bottom-right corner is missing; right-angled blocks are never clickable */
       .boot-error__retry {
         position: relative;
         margin-top: 6px;
@@ -442,7 +442,7 @@
       }
 
       @media (hover: none) {
-        /* 触屏没有悬停：主要按钮静止时就是黄底，字用墨色 */
+        /* No hover on touch: the primary button is yellow at rest with ink-colored text */
         .boot-error__retry {
           background-size: 100% 100%;
           color: #161616;
@@ -455,9 +455,9 @@
   <body>
     <div id="app"></div>
 
-    <!-- 启动层：纯 HTML/CSS + 一段内联脚本。它不在 #app 里，
-         app.mount() 不会替换它；黄幕擦完由 main.ts 调 __bakerBoot.exit() 移除。 -->
-    <div id="boot-layer" class="boot" role="status" aria-live="polite" aria-label="正在启动">
+    <!-- Boot layer: pure HTML/CSS + one inline script. It is not inside #app,
+         app.mount() does not replace it; main.ts calls __bakerBoot.exit() after the yellow wipe. -->
+    <div id="boot-layer" class="boot" role="status" aria-live="polite" aria-label="Starting">
       <div class="boot__plate">
         <img id="boot-plate" class="boot__plate-img" alt="" decoding="async"
              loading="eager" fetchpriority="high" />
@@ -484,13 +484,13 @@
     </div>
 
     <script>
-      // 启动层驱动：随机角色名牌 + 每两秒一句大招语音 + 假进度条 + 退场。
-      // 必须是普通内联脚本（不是 module）：它要在主包下载之前就跑起来。
+      // Boot layer driver: random character plate + an ultimate line every two seconds + fake progress bar + exit.
+      // Must be a plain inline script (not a module): it has to run before the main bundle downloads.
       (function () {
         'use strict'
 
-        /** 角色名 → 大招语音；键与 public/splash/portraits/<角色名>.webp 一一对应 */
-        var VOICE = {"佩丽卡":["歼灭坐标，权限七！","目标锁定，开火！","帝江号，清空区域！"],"陈千语":["当破即破！","当断即断！","当弃即弃！"],"狼卫":["猎物，一个不留！","撕咬吧！","群狼，围猎！"],"弧光":["避无可避。","从风暴中来。","瞬息而至。"],"余烬":["守誓之焰！","我将照耀！","光明于此延续！"],"赛希":["逻辑，本不宜人。","清除此等不谐！","细数他们的罪行。"],"艾维文娜":["我可不算温柔！","这是一条噩耗！","掣击，决颤！"],"洁尔佩塔":["世界翻转！","感受大地的力量！","倾倒在重力之下吧！"],"昼雪":["凛冽寒风！","冰晶之盾！","在霜寒前，停下！"],"黎风":["猜猜在哪只手？","摧破业障，降伏诸恶！","现忿怒相，破！"],"莱万汀":["火焰，照亮黄昏！","焚烧黑暗！","你的末日到了！"],"伊冯":["来，一起跳个舞吧！","感受我“超载的热情”吧！","送你一场烟花秀！"],"大潘":["猛火快炒！","尝尝我的手艺！","让你挑食！"],"秋栗":["看我的信号！","焰火表演开始！","决胜行动方案——"],"卡契尔":["我来解决你们！","不会让你过去的！","滚开！"],"埃特拉":["音爆……轰击！","汇聚……释放！","将声音凝结！"],"萤石":["都活得够久了吧？","动静会有点大哦。","现在还想逃跑吗？"],"安塔尔":["去吧，制胜关键。","增幅回路，启动。","动力运行。"],"阿列什":["上钩了！","你才是饵料！","去饱餐一顿吧！"],"艾尔黛拉":["多利先生，帮帮忙吧！","多利先生，别跑太远。","多利先生，下手轻一些。"],"别礼":["最大功率，启动！","这里就是终点！","请、请和世界告别吧！"],"骏卫":["听我号令！","随我进军！","盾卫！列阵！"],"汤汤":["看见你了——","这招叫——站住别跑！","随波而逝吧！"],"洛茜":["蒸腾吧，群狼之血！","我是利刃的化身！","群狼之魂，与我同在。"],"庄方宜":["惊霆无声，流电掣雨。","雷雨并作，化育万物。","青霄碧落，乌云尽扫。"],"弭弗":["我来掀桌子！","统统……逮捕！","敬酒不吃吃罚酒！"],"诀":["盈缺复转，以我为阵！","天地三才，我衔人间。","平山海，定风波！"],"卡缪":["猩红之雨啊……","坠入永夜吧。","罪行，终被焚毁。"],"提弗洛斯":["胆小鬼，我会钉住你。","你无法离开我的视线。","你应该惧怕我。"],"梨诺":["由我点亮每一颗心！","见证星光的闪耀！","为世界送上璀璨！"],"明河":["枕剑北去，万象为宾！","倾光浮野，万籁归一！","天地为鞘，夜照星流！"],"祀":["无风起浪，海沸山摇！","横剑走笔，斗转星移！","山河为墨，鬼斧神工！"],"噗切娜":["哼哼，道歉也来不及了！","呼呼，大坏蛋！“再见！”","也请你吃好吃的！"],"小刻":["来尝尝这个！","全部出动！","全部打飞！"]}
+        /** Character name -> ultimate voice lines; keys map 1:1 to public/splash/portraits/<name>.webp */
+        var VOICE = {"Perlica":["Annihilation coordinates, authorization seven!","Target locked, open fire!","Dijiang, clear the area!"],"Chen_Qianyu":["Break what must break!","Sever what must sever!","Discard what must be discarded!"],"Wulfgard":["Not one prey left!","Tear them apart!","Pack, hunt them down!"],"Arclight":["Nowhere to run.","Born of the storm.","Instant arrival."],"Ember":["Flame of the oath!","I shall illuminate!","Light endures here!"],"Xaihi":["Logic is not meant to comfort.","Purge this dissonance!","Count their sins."],"Aviana":["Don't call me gentle!","This is a death notice!","Strike, tremble and fall!"],"Gilberta":["The world flips!","Feel the earth's power!","Fall beneath gravity!"],"Snowshine":["Bitter winds!","Shield of ice!","Stop before the frost!"],"Lifeng":["Guess which hand!","Break the karma, subdue all evil!","Wrath made manifest, break!"],"Laevatain":["Flames, light the dusk!","Burn the darkness!","Your end has come!"],"Yifeng":["Come on, let's dance!","Feel my 'overloaded passion'!","Here's a fireworks show for you!"],"Dapan":["High heat, quick stir!","Taste my cooking!","Take that, picky eater!"],"Qiuli":["Watch my signal!","The fireworks start now!","Decisive action plan-"],"Kaqier":["I'll take care of you!","You're not getting past!","Get out of the way!"],"Estella":["Sonic boom... barrage!","Converge... release!","Freeze the sound!"],"Fluorite":["Lived long enough, haven't you?","This will be a bit loud.","Still thinking of running?"],"Antal":["Go, key to victory.","Amplification circuit, start.","Powering up."],"Alesh":["Bite!","You're the bait!","Go have a feast!"],"Ardelia":["Mr. Dolly, lend a hand!","Mr. Dolly, don't run too far.","Mr. Dolly, go easy."],"Bieli":["Maximum power, start!","This is the endpoint!","Please, please say goodbye to the world!"],"Junwei":["Hear my command!","March with me!","Shield guards! Form ranks!"],"Tangtang":["I see you...","This move is called, stop right there!","Drift away with the tide!"],"Rossi":["Seethe, blood of the pack!","I am the blade incarnate!","Spirit of the pack, be with me."],"Zhuang_Fangyi":["Thunder silent, lightning rains.","Rain and thunder together, all things grow.","Blue skies above, dark clouds swept clean."],"Mifer":["I'm flipping the table!","All of you... under arrest!","You had your chance!"],"Jue":["Wax and wane, I am the formation!","Heaven, earth, man: I hold the world between.","Level the mountains, calm the storm!"],"Camille":["Crimson rain...","Fall into eternal night.","Sins, burn at last."],"Tiflos":["Coward, I'll pin you down.","You can't leave my sight.","You should fear me."],"Lino":["I'll light up every heart!","Witness the starlight's shine!","Bring brilliance to the world!"],"Minghe":["Pillow the sword and head north, all creation as my guest!","Light floods the wilds, all sounds return to one!","Heaven and earth as my scabbard, night mirrors the star stream!"],"Si":["Windless waves rise, seas boil and mountains shake!","Sword as brush, the stars turn!","Mountains and rivers as ink, a work of gods!"],"Puqiena":["Hmph, apologies are too late!","Hehe, big bad thing! 'Goodbye!'","Have something tasty too!"],"Ceobe":["Try this!","Everyone out!","Send them all flying!"]}
         var NAMES = Object.keys(VOICE)
 
         var layer = document.getElementById('boot-layer')
@@ -498,7 +498,7 @@
 
         var base = document.baseURI
 
-        // 版式基准单位：横屏按 2560×1440、竖屏按 1080×1920 缩放（同官网算法）
+        // Layout base unit: horizontal scales from 2560x1440, vertical from 1080x1920 (same algorithm as the official site)
         function unit() {
           var w = window.innerWidth
           var h = window.innerHeight
@@ -511,7 +511,7 @@
           layer.style.setProperty('--u', unit() + 'px')
         }
 
-        // 背景：横屏 / 竖屏两张；顺便把装饰图地址也定下来（运行时 URL，构建不改写）
+        // Background: two images, landscape / portrait; also fix the decoration image URLs (runtime URLs, never rewritten by the build)
         function applyArt() {
           var portrait = window.innerHeight >= window.innerWidth
             ? 'loading-bg-m.webp'
@@ -532,10 +532,10 @@
         document.getElementById('boot-triangles').style.backgroundImage =
           'url("' + new URL('splash/triangles.svg', base).href + '")'
 
-        // ---- 随机角色 + 该角色自己的语音 ----
-        /** 某角色的立绘地址（运行时 URL，构建不改写） */
+        // ---- Random character + that character's own voice lines ----
+        /** Portrait URL for a character (runtime URL, never rewritten by the build) */
         function portraitUrl(who) {
-          // 4.1.1：带版本参数，绕开 Cloudflare 对 /splash/portraits/*.webp 的 4 小时缓存
+          // 4.1.1: add a version param to bypass Cloudflare's 4-hour cache for /splash/portraits/*.webp
           return new URL('splash/portraits/' + encodeURIComponent(who) + '.webp?v=411', base).href
         }
 
@@ -550,15 +550,15 @@
         }
 
         /**
-         * 进场后台预热立绘
+         * Warm the portraits in the background after entering
          *
-         * 每次启动只随机取一张立绘，其余那 32 张从来没进过缓存 —— 刷新到没缓存过的
-         * 角色就得现场下载，于是「卡片都能点了，立绘才刚冒出来」。这里在**进入页面主体
-         * 之后**把剩下的按顺序抓一遍写进 HTTP 缓存：串行、低优先级、彼此留间隔，绝不跟
-         * 首屏抢带宽；下次刷新随机到谁都是缓存直出。
+         * Each launch randomly picks one portrait; the other 32 have never been cached; when a refresh lands on an uncached
+         * character it downloads on the spot, so the card is clickable while the portrait is still popping in. Here, after entering the page body,
+         * the rest are fetched in order into the HTTP cache: serial, low priority, spaced out, never competing with
+         * the first paint for bandwidth; next refresh, whoever is picked comes straight from cache.
          *
-         * 用 fetch 而不是 new Image()：前者只存字节、不解码，不会为了一张用不上的图
-         * 白占解码线程。省流量模式 / 2G 网络直接放弃预热。
+         * Use fetch instead of new Image(): the former only stores bytes and never decodes, so an unused image cannot
+         * waste decode time. In data-saver mode / on 2G, skip warming entirely.
          */
         function warmPortraits() {
           var conn = navigator.connection || {}
@@ -566,17 +566,17 @@
           var rest = NAMES.filter(function (who) { return who !== name })
           var at = 0
           var opts = { cache: 'force-cache', credentials: 'same-origin' }
-          // 低优先级：Chrome 认这个键，别的浏览器忽略即可
+          // Low priority: Chrome honors this key; other browsers just ignore it
           opts.priority = 'low'
           function step() {
             if (at >= rest.length) return
             var url = portraitUrl(rest[at++])
             fetch(url, opts)
               .then(function (res) { return res.ok ? res.arrayBuffer() : null })
-              .catch(function () { /* 预热失败无所谓，下次现下就是 */ })
+              .catch(function () { /* warm-up failure is fine; it will download next time */ })
               .then(function () { window.setTimeout(step, 150) })
           }
-          // 先让首屏自己那些图（背景 / 卡面头像 / 字体）跑完，再来排这 32 张
+          // Let the first-screen images (background / card avatars / fonts) finish first, then queue these 32
           window.setTimeout(step, 1200)
         }
 
@@ -585,7 +585,7 @@
 
         function paintLine() {
           lineEl.textContent = lines[lineIndex] || ''
-          // 重挂载式重播：先摘掉动画，强制重排，再放回去
+          // Replay by remounting: remove the animation, force reflow, put it back
           lineEl.style.animation = 'none'
           void lineEl.offsetWidth
           lineEl.style.animation = ''
@@ -599,10 +599,10 @@
           }, 2000)
         }
 
-        // ---- 进度 ----
-        // 真实加载进度拿不到（主包下载 / 读本地库都在后面），所以是占位的平滑推进：
-        // 用 ease-out 曲线（前段快、后段慢）爬到 92% 停住；真正挂载时由 exit()
-        // 从**当前值**再平滑补到 100 —— 不会瞬跳。
+        // ---- Progress ----
+        // Real load progress is unavailable (main bundle download / local DB read happen later), so this is a placeholder smooth ramp:
+        // climb to 92% on an ease-out curve (fast then slow) and stop; on real mount exit()
+        // smoothly tops it up to 100 from the current value; no jump.
         var numEl = document.getElementById('boot-num')
         var CAP = 92
         var startedAt = performance.now()
@@ -610,7 +610,7 @@
         var raf = 0
         var current = 0
 
-        /** rAF 给的是帧起始时刻，可能早于这里的 performance.now() → 夹到 0 起 */
+        /** rAF gives the frame start time, which may be earlier than performance.now() here -> clamp to 0 */
         function progressT(now, from, span) {
           return Math.max(0, Math.min((now - from) / span, 1))
         }
@@ -631,14 +631,14 @@
         paint(0)
         raf = requestAnimationFrame(tick)
 
-        // ---- 退场：从当前进度平滑补满 → 黄幕擦过 → 淡出 → 移除 → 广播 ----
+        // ---- Exit: smoothly fill from current progress -> yellow wipe -> fade out -> remove -> broadcast ----
         var leaving = false
 
         /**
-         * 把进度从当前值推到 100
+         * Push progress from the current value to 100
          *
-         * 之前直接 paint(100)：加载快的时候会从 20% 一帧跳到 100%，看着像"飙到底"。
-         * 现在用 750ms、两端都平滑的曲线追上去；慢加载时也只收个尾。
+         * Previously it called paint(100) directly: on a fast load it jumped from 20% to 100% in one frame, looking like"shot to the end"。
+         * Now a 750 ms curve, smooth at both ends, catches up; on slow loads it just wraps up.
          */
         function climbToFull(done) {
           var from = current
@@ -669,16 +669,16 @@
               layer.classList.add('boot--fadeout')
               window.setTimeout(function () {
                 layer.remove()
-                // App 收到这个事件才允许弹公告 / 首次偏好
+                // The app only opens the notice / first-run prefs after receiving this event
                 window.dispatchEvent(new Event('baker:boot-done'))
-                // 主体已经可用了，才开始后台把剩下的立绘灌进缓存
+                // The body is usable now; only then warm the remaining portraits into the cache
                 warmPortraits()
               }, 520)
             }, 620)
           })
         }
 
-        // 后备：万一应用永远没起来，也不该一直挡着（4 分钟）
+        // Fallback: never block forever if the app never mounts (4 minutes)
         window.setTimeout(exit, 240000)
 
         window.__bakerBoot = { exit: exit }
