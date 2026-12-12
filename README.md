@@ -1,216 +1,173 @@
-# BakerChat · Local Edition (English)
+# BakerChat · 
+基于《明日方舟：终末地》世界观的 AI 角色聊天应用。
+**本地运行 · API Key 加密存储 · 直连 Agnes API**
 
-An AI character-chat app built on the world of *Arknights: Endfield*.
-**Runs locally · API keys stored encrypted · talks directly to the LLM provider of your choice**
-
-> This is the English edition of BakerChat. All application output, error messages,
-> the setup page and all 48 character prompts are in English. The chat frontend is a
-> prebuilt upstream bundle whose UI strings are still Chinese; a locale hook is exposed
-> through `/v1/meta` for a future localized frontend build.
+> **English Edition（英文版）**：本仓库 [`English/`](English/README.md) 目录提供完整英文版（独立源码、48 个英文提示词与发行包）。
+> 英文说明：[English/README.md](English/README.md) · [README.en.md](README.en.md)
 
 ---
 
-## Quick start
+## 快速开始
 
-### 1. Get an API key
+### 1. 获取 API Key
+访问您的模型提供商的API开放平台，**注册/登录** 您的账号，获取API key（API密钥），本产品内置支持的API平台如下：
+| 模型提供商 | API开发平台网址 | 默认模型 |
+| --- | --- | --- |
+| deepseek | https://platform.deepseek.com/ | deepseek-flash |
+| Agnes | https://www.agnes-ai.cn/（国内站） | agnes-2.5-flash（免费模型）|
+| Kimi (Moonshot) | https://platform.kimi.ai/ | kimi-k3.1-pro |
+| 硅基流动 |https://cloud.siliconflow.cn/（国内站） |deepseek-ai/DeepSeek-V4.1-Flash |
+| 通义千问 (DashScope) | https://www.aliyun.com/product/bailian | qwen-plus |
+| 自定义（OpenAI 兼容） |需自行提供 |需自行提供|
 
-Create an account with any supported provider and get a key:
 
-| Provider | Console |
-|---|---|
-| OpenAI | <https://platform.openai.com/api-keys> |
-| Anthropic (Claude) | <https://console.anthropic.com/> |
-| Google Gemini | <https://aistudio.google.com/apikey> |
-| xAI (Grok) | <https://console.x.ai/> |
-| Mistral AI | <https://console.mistral.ai/> |
-| Groq | <https://console.groq.com/keys> |
-| OpenRouter | <https://openrouter.ai/keys> |
-| Agnes | <https://api.agnes-ai.cn/> |
-| DeepSeek | <https://platform.deepseek.com/> |
-| Kimi (Moonshot) | <https://platform.kimi.com/> |
-| SiliconFlow | <https://cloud.siliconflow.cn/> |
-| Qwen (DashScope) | <https://bailian.console.aliyun.com/> |
-| Custom | Any endpoint compatible with the OpenAI Chat Completions API |
+用户下载本产品将自行提供模型所消耗费用，本产品将不进行二次收费
 
-### 2. Run
 
-Double-click `BakerChat.exe`.
+### 2. 运行
 
-- **First run:** the browser opens the setup page at `http://127.0.0.1:8000/setup`
-- Choose a provider, paste the API key, pick a model (any model ID can be typed),
-  optionally set a cheaper *host model* for group chats
-- Click **Verify & Save** — you are redirected to the chat UI
-- **Later runs:** the chat UI opens directly
+双击 `BakerChat.exe`。
 
-### 3. Start chatting
+- **首次运行**：自动打开浏览器到配置页面 `http://127.0.0.1:8000/setup`
+- **输入 API Key** → 选择服务商→选择服务区（推荐 `.cn 国区`）→ 选择模型（推荐 `agnes-2.5-flash`）
+- **点击"验证并保存"** → 保存成功自动跳转到聊天界面
+- **之后每次运行**：直接进入聊天界面
 
-- Pick one of the 48 characters on the left, or create a **group chat** with several
-- Type in the input box at the bottom
-- The model answers in character
+### 3. 开始聊天
+
+- 左侧选择一位角色（共 48 位），也可以建「群聊」让多位角色一起聊
+- 底部输入框输入消息
+- AI 会以该干员的口吻回复
 
 ---
 
-## Features
+## 功能
 
-- ✅ 48 characters, each with its own English character prompt
-- ✅ Crossover characters from *Alya Sometimes Hides Her Feelings in Russian*:
-  Alisa, Masachika Kuze, Tatsuya Kenzaki, Yuki Suou, Ayano Kimishima,
-  Chisaki Sarashina, Maria
-- ✅ "Model House" AI mascots: Claude-chan, GPT-chan, DeepSeek-chan (Big Fish),
-  Gemini-chan, Kimi-chan, Qwen-chan
-- ✅ Group chat: several characters together, with weighted / round-robin / smart /
-  assigned speaking modes and @-mentions
-- ✅ Token saving: a lightweight "host" model picks the next speaker, receiving only
-  the last 12 messages plus character names and one-line bios
-- ✅ Memory isolation: in a group chat each character sees only that group's history,
-  never your private chats with others
-- ✅ Full multi-turn conversation context
-- ✅ 13 providers including OpenAI, Anthropic, Google Gemini, xAI, Mistral, Groq and
-  OpenRouter — OpenAI-compatible plus native Anthropic Messages and Gemini
-  `generateContent` adapters
-- ✅ API key encrypted in `config/settings.dat` and never uploaded
-- ✅ Fully local: your data never leaves your computer
-- ✅ Original upstream frontend UI (boot animation, MoonViewer, settings panel, etc.)
+- ✅ 48 位角色，各有独立的角色提示词
+- ✅ 已加入《时々ボソッとロシア語でデレる隣のアーリャさん》联动角色：艾莉莎、久世政近、剑崎统也、周防有希、君嶋绫乃、更科茅咲、玛利亚
+- ✅ 已加入「模型之家」AI 娘化角色：Claude娘、GPT娘、大肥鱼（DeepSeek）、Gemini娘、Kimi娘、通义千问娘
+- ✅ 群聊模式：多角色同场，支持轮流 / 加权 / 智能 / 指定四种发言方式与 @ 点名
+- ✅ 省 token：群聊选人交给轻量「主持人」模型，只喂最近 12 条消息 + 角色名字/一句话简介
+- ✅ 记忆隔离：群聊里每个角色只看本群记录，看不到你与其它角色的私聊
+- ✅ 完整的对话上下文（多轮记忆）
+- ✅ API Key 加密存储在 `config/settings.dat`，不会上传
+- ✅ 完全本地运行，数据不离开你的电脑
+- ✅ 使用原版 `chat.peilika.beer` 3.2.x 的前端 UI（启动动画、MoonViewer、设置面板等完整效果）
 
 ---
 
-## Directory layout
+## 目录说明
 
 ```
 BakerChat/
-├── BakerChat.exe          main program
-├── prompts/               character prompts (48 .md files, English file names)
-│   ├── _default.txt       optional: fallback prompt when a character is missing
-│   ├── _rules.txt         optional: shared rules appended to every character
-│   ├── _bios.json         one-line bios used by the group-chat host model
-│   └── {Name}.md          one prompt per character (e.g. Perlica.md)
-├── web/                   frontend files (upstream UI bundle)
-└── config/                created on first run
-    └── settings.dat       encrypted API key + provider settings
+├── BakerChat.exe          主程序
+├── prompts/               角色提示词（48 个 .md）
+│   ├── _default.txt       可选：默认提示词（找不到角色时用）
+│   ├── _rules.txt         可选：通用规则（追加到所有角色后）
+│   └── {角色名}.md        每个角色的提示词
+├── web/                   前端文件（原版 UI）
+└── config/                配置目录（首次运行自动创建）
+    └── settings.dat       加密的 API Key
 ```
 
-Runtime data is written next to the executable:
+### 英文版目录（English Edition）
+
+仓库根目录的 [`English/`](English/README.md) 是完整自包含的英文版：
 
 ```
-data/
-├── conversations.json     conversations and messages (schema v2)
-├── imports.json           dedup keys for imported history
-└── backups/               rolling conversation backups
+English/
+├── BakerChat/             英文版源码（C++ 后端 + 48 个英文提示词）
+├── dist/                  英文版构建产物（BakerChat.exe + web/ + prompts/）
+├── BakerChat-release/     英文版发行包（含 BakerChat.zip）
+├── BakerChat.sln / BakerChat.iss / pack.bat / pacong.spec / LICENSE
+└── README.md              英文版说明
 ```
+
+英文版说明：[English/README.md](English/README.md)；英文仓库说明：[README.en.md](README.en.md)。
 
 ---
 
-## Customization
+## 自定义
 
-### Edit a character prompt
+### 修改角色提示词
 
-Edit `prompts\{Name}.md` (for example `prompts\Perlica.md`) and **restart the app**.
-Prompt files are plain Markdown; keep the `## Page Introduction` heading if you want
-the one-line bio to be derived automatically when `_bios.json` has no entry.
+直接编辑 `prompts\{角色名}.md`，保存后**重启程序**生效。
 
-### Add shared rules
+### 添加通用规则
 
-Create `prompts\_rules.txt`. Its content is appended to **every** character prompt.
-For example, to require parenthesized action descriptions:
+创建 `prompts\_rules.txt`，内容会追加到**所有**角色提示词后面。
+例如统一要求角色回复带括号描写：
 
 ```
-### Reply style rules
-1. Every reply must contain a parenthesized description, e.g. (raises an eyebrow)
-2. Dialogue is about two thirds, description about one third
-3. Never output a parenthesized-only reply without dialogue
+### 回复风格规则
+1. 每条回复必须包含括号内的描写，如(挑眉)、(指尖敲了敲桌面)
+2. 台词约占三分之二，描写约占三分之一
+3. 禁止只输出括号描写而没有台词
 ```
 
-### Change the model
+### 换模型
 
-Open the setup page (`http://127.0.0.1:8000/setup`) while the app is running, or
-delete `config/settings.dat` and restart to go through first-run setup again.
-
-### Change the port
-
-Edit `src/main.cpp` (`HttpServer server(8000, web_root);`) and rebuild.
+编辑 `config/settings.dat` 需要重新配置。可以删除它，重启程序会重新弹出 `/setup` 页面。
 
 ---
 
-## Build
+## 常见问题
 
-Requirements: Visual Studio 2022/2026 with the C++ desktop workload (the project uses
-toolset `v145`, Windows SDK 10), Windows 10+.
+**Q: 提示"尚未配置 API Key"？**
+A: 访问 [http://127.0.0.1:8000/setup](http://127.0.0.1:8000/setup) 配置。
 
+**Q: 回复很慢/失败？**
+A: 检查网络能访问 `api.agnes-ai.cn`。可以先用命令行测试：
 ```
-msbuild BakerChat.sln /p:Configuration=Release /p:Platform=x64
-```
-
-The executable is written to `dist\BakerChat.exe`. Packaging scripts:
-
-- `pack.bat` — assembles `BakerChat-release\BakerChat` and `BakerChat.zip`
-- `BakerChat.iss` — Inno Setup installer script
-- `pacong.spec` — PyInstaller spec for the bundled helper
-
----
-
-## FAQ
-
-**Q: "API key is not configured"?**
-A: Visit <http://127.0.0.1:8000/setup> and save a key.
-
-**Q: Replies are slow or fail?**
-A: Check that your network can reach the provider endpoint. Test from a console:
-
-```
-curl -H "Authorization: Bearer YOUR_KEY" https://api.openai.com/v1/models
+curl -H "Authorization: Bearer 你的Key" https://api.agnes-ai.cn/v1/models
 ```
 
-For Anthropic use `x-api-key`, for Gemini use `x-goog-api-key`. If you use a proxy,
-set a custom Base URL with the *Custom* provider.
+**Q: 端口 8000 被占用？**
+A: 编辑 `src/main.cpp` 改端口，重新编译。
 
-**Q: Port 8000 is already in use?**
-A: Edit `src/main.cpp` and rebuild, or stop the process using the port.
+**Q: 怎么卸载？**
+A: 删除整个文件夹即可。没有注册表、没有系统目录写入。
+**Q: 杀毒软件报毒？**
+A: 这是误报（False Positive），原因如下：
+- 本地配置使用加密存储（行为特征类似勒索软件）
+- 程序使用 HTTP 请求调用 AI API
+- 编译产物未进行代码签名
 
-**Q: How do I uninstall?**
-A: Delete the folder. No registry entries, no writes outside the folder.
+所有源码均可自行审阅，无任何后门、无数据外传。
+如有疑虑，请自行编译或添加信任。
 
-**Q: Antivirus flags the executable?**
-A: It is a false positive. The app encrypts its local settings (behaviour that looks
-suspicious to heuristics), makes HTTP calls to LLM APIs, and is not code-signed.
-All source code is included and reviewable; nothing is uploaded.
-Report false positives to Microsoft:
-<https://www.microsoft.com/en-us/wdsmt/filesubmission>
+提交误报：
+- 微软：https://www.microsoft.com/en-us/wdsi/filesubmission
+---
+
+## 免责声明
+
+- 本工具为**第三方同人作品**，与鹰角网络、终末地官方无关
+- 使用的角色立绘、世界观设定版权归鹰角网络所有
+- **仅供学习交流**
+- 使用产生的任何后果由使用者自行承担
 
 ---
 
-## Disclaimer
+## 开源
 
-- This is a **third-party fan project**, not affiliated with Hypergryph or the
-  *Arknights: Endfield* team
-- Character art and world-setting copyrights belong to Hypergryph
-- **For learning and personal use only**
-- You are responsible for any consequences of using it
+本项目基于原作者 [NCreeper233/endfield-baker-chat](https://github.com/NCreeper233/endfield-baker-chat) 的前端资源构建。
 
----
-
-## Open source
-
-The UI resources are based on the original project by
-[NCreeper233/endfield-baker-chat](https://github.com/NCreeper233/endfield-baker-chat).
-
-The C++ local backend lives in `BakerChat/src`. Frontend resource copyright belongs
-to the original author, Bilibili creator @Nuclear_Creeper
-(NCreeper233/endfield-baker-chat).
+C++ 本地版源码："工作目录\BakerChat\src"目录下
+前端资源源码版权归属原作者哔哩哔哩UP主@Nuclear_Creeper（NCreeper233/endfield-baker-chat）所有。
 
 ---
 
-## Credits
-
-Thanks to Bilibili creator @Nuclear_Creeper for the UI frontend and character prompts.
-
-Thanks to the community members who provided technical support.
-
-And thanks to everyone who has cared about and supported this project.
+## 更新
+本项目将于原作者项目[NCreeper233/endfield-baker-chat](https://github.com/NCreeper233/endfield-baker-chat)）同步更新
 
 ---
 
-## Version
+## 鸣谢
+感谢原作者哔哩哔哩UP主@Nuclear_Creeper提供的支持（UI前端，角色提示词）
 
-- English edition: **1.1.4-en** (internationalization: English output and prompts,
-  7 international providers added)
-- Based on BakerChat local edition 1.1.3
+感谢群友 @土豆 提供的技术支持
+
+感谢群友 @飞机大战直升机 提供的技术支持
+
+以及感谢各位对本项目的关心与照顾

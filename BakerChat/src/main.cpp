@@ -9,11 +9,11 @@
 #include "utils.h"
 #include "config.h"
 #include "agnes.h"
-#include "characters.h"
 
+//#pragma comment(lib, "shellapi.lib")
 #pragma comment(lib, "advapi32.lib")
 
-// ---------- JSON escaping ----------
+// ---------- JSON 转义 ----------
 static std::string json_escape(const std::string& s) {
     std::string out;
     for (char c : s) {
@@ -29,7 +29,7 @@ static std::string json_escape(const std::string& s) {
     return out;
 }
 
-// ---------- extract a string field from JSON ----------
+// ---------- 从 JSON 抠字符串字段 ----------
 static std::string json_get_str(const std::string& j, const std::string& key) {
     std::string pat = "\"" + key + "\":\"";
     auto p = j.find(pat);
@@ -57,7 +57,7 @@ static std::string json_get_str(const std::string& j, const std::string& key) {
     return out;
 }
 
-// ---------- extract the "history" array from JSON ----------
+// ---------- 从 JSON 抠出 "history" 数组 ----------
 static std::string json_get_history(const std::string& body) {
     auto hpos = body.find("\"history\":");
     if (hpos == std::string::npos) return "";
@@ -75,82 +75,68 @@ static std::string json_get_history(const std::string& body) {
     return body.substr(arr_start, i - arr_start);
 }
 
-// Resolve a character slug / display name to the prompt file stem.
-static std::string prompt_file_for(const std::string& character) {
-    if (character.empty()) return "";
-    std::string file = char_file_for_name(character);
-    if (!file.empty()) return file;
-    return char_file_for_slug(character);   // already a slug, or a custom file stem
-}
-
-// ---------- load the character prompt ----------
+// ---------- 读取角色提示词 ----------
 static std::string load_character_prompt(const std::string& base,
     const std::string& character,
-    bool is_group = false) {
+    bool is_group = false) { // ⭐ 新增参数：是否为群聊模式
     std::string system_prompt;
 
-    // 1) prompts\<stem>.md
+    // 1. prompts\{角色中文名}.md
     if (!character.empty()) {
-        std::string file = prompt_file_for(character);
-        std::string cf = read_file(base + "\\prompts\\" + file + ".md");
+        std::string char_file = base + "\\prompts\\" + character + ".md";
+        std::string cf = read_file(char_file);
         if (!cf.empty()) {
             system_prompt = cf;
-            std::cout << "[Prompt] Loaded character: " << file << ".md ("
-                << cf.size() << " bytes)" << std::endl;
+            std::cout << "[Prompt] ✅ 加载角色: " << character << ".md ("
+                << cf.size() << " 字节)" << std::endl;
         }
         else {
-            std::cout << "[Prompt] Missing " << file << ".md" << std::endl;
+            std::cout << "[Prompt] ⚠️ 未找到 " << character << ".md" << std::endl;
         }
     }
 
-    // 2) fallback: prompts\_default.txt
+    // 2. 兜底：prompts\_default.txt
     if (system_prompt.empty()) {
         std::string def_file = base + "\\prompts\\_default.txt";
         std::string df = read_file(def_file);
         if (!df.empty()) {
             system_prompt = df;
-            std::cout << "[Prompt] Using default _default.txt ("
-                << df.size() << " bytes)" << std::endl;
+            std::cout << "[Prompt] 使用默认 _default.txt ("
+                << df.size() << " 字节)" << std::endl;
         }
     }
 
-    // 3) last resort: built-in default
+    // 3. 再兜底：内置
     if (system_prompt.empty()) {
-        system_prompt = "You are a helpful assistant. Follow these rules:\n"
-            "1. Answer concisely and clearly\n"
-            "2. Always answer in English";
-        std::cout << "[Prompt] Using the built-in default prompt" << std::endl;
+        system_prompt = "你是一个专业的助手。请严格遵守：\n1. 回答简洁明了\n2. 用中文回答";
+        std::cout << "[Prompt] 使用内置默认提示词" << std::endl;
     }
 
-    // 4) append shared rules _rules.txt
+    // 4. 追加通用规则 _rules.txt
     std::string rules_file = base + "\\prompts\\_rules.txt";
     std::string rf = read_file(rules_file);
     if (!rf.empty()) {
         system_prompt += "\n\n";
         system_prompt += rf;
-        std::cout << "[Prompt] Appended _rules.txt (" << rf.size() << " bytes)" << std::endl;
+        std::cout << "[Prompt] 已追加 _rules.txt (" << rf.size() << " 字节)" << std::endl;
     }
 
-    // 5) group-chat instructions
+    // ⭐ 5. 追加群聊模式规则（如果是群聊）
     if (is_group) {
-        system_prompt += "\n\n[System note: you are in a multi-character group chat. "
-            "Several characters and the user are present.\n"
-            "1. Read the history carefully and tell which character is speaking.\n"
-            "2. Reply the way you would in a chat app: natural, concise, no essays.\n"
-            "3. Output only your reply. Do not prefix it with \"(Name):\" — "
-            "the frontend adds your name automatically.]";
-        std::cout << "[Prompt] Injected group-chat rules" << std::endl;
+        system_prompt += "\n\n[系统特别提示：你现在处于一个多人群聊中。群里有多个角色和用户（User）。\n"
+            "1. 请注意查看历史记录，分辨是哪个角色在说话。\n"
+            "2. 你的回复请自然地参与讨论，不要长篇大论，像发微信一样简短。\n"
+            "3. 请直接输出你的回复内容，不要说“（" + character + "）：”这种前缀，前端会自动加上你的名字。]";
+        std::cout << "[Prompt] 💬 已注入群聊模式规则" << std::endl;
     }
 
     return system_prompt;
 }
-
-// ---------- open the browser with normal user privileges ----------
-// When the app runs as administrator, ShellExecute would also elevate the
-// browser, and an already-running Edge/Chrome instance refuses to accept a
-// request from an elevated one ("Microsoft Edge is not responding... existing
-// instance is running with elevated privileges"). Starting the shell through
-// the explorer token keeps the browser at the logged-in user's privilege level.
+// ---------- 以普通权限打开浏览器 ----------
+// 程序若以管理员身份运行，直接 ShellExecute 会把浏览器也拉成提权实例，
+// 而系统里通常已经有一个普通权限的 Edge/Chrome 在跑，于是弹出
+// “Microsoft Edge 未响应，因为现有实例正在以提升的权限运行”。
+// 走 explorer.exe 转交，浏览器就会以当前登录用户的普通权限启动。
 static bool is_process_elevated() {
     HANDLE token = NULL;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
@@ -171,7 +157,8 @@ static std::wstring u8_to_w(const std::string& s) {
     return w;
 }
 
-// Some tokens must be explicitly enabled before CreateProcessWithTokenW works.
+// 有些 API（CreateProcessWithTokenW）需要特权处于"已启用"状态，
+// 而进程令牌里的特权默认是 disabled，必须显式开启。
 static bool enable_privilege(const wchar_t* name) {
     HANDLE token = NULL;
     if (!OpenProcessToken(GetCurrentProcess(),
@@ -188,24 +175,28 @@ static bool enable_privilege(const wchar_t* name) {
     return ok && err == ERROR_SUCCESS;
 }
 
-// Start the browser with the desktop shell user's token.
+// 用"桌面 shell 用户"的令牌启动浏览器。
+// 提权进程直接 ShellExecute 会把浏览器也提权（Edge/Chrome 会弹“现有实例以提升权限运行”）；
+// 而 explorer.exe <url> 在提权上下文里经常被已有 explorer 实例吞掉，URL 根本不会转发
+// （表现为浏览器不弹出、也没有任何提示）。这里取 shell 进程的令牌，
+// CreateProcessWithTokenW 以普通用户权限执行 start。
 static bool launch_as_shell_user(const std::string& url) {
     HWND shell = GetShellWindow();
-    if (!shell) { std::cout << "[Main]   Failed to get the shell window" << std::endl; return false; }
+    if (!shell) { std::cout << "[Main]   取 shell 窗口失败" << std::endl; return false; }
     DWORD pid = 0;
     GetWindowThreadProcessId(shell, &pid);
-    if (!pid) { std::cout << "[Main]   Failed to get the shell process" << std::endl; return false; }
+    if (!pid) { std::cout << "[Main]   取 shell 进程失败" << std::endl; return false; }
 
     HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!proc) {
-        std::cout << "[Main]   Failed to open the shell process err=" << GetLastError() << std::endl;
+        std::cout << "[Main]   打开 shell 进程失败 err=" << GetLastError() << std::endl;
         return false;
     }
     HANDLE tok = NULL;
     BOOL ok = OpenProcessToken(proc, TOKEN_DUPLICATE | TOKEN_QUERY, &tok);
     CloseHandle(proc);
     if (!ok) {
-        std::cout << "[Main]   Failed to read the shell token err=" << GetLastError() << std::endl;
+        std::cout << "[Main]   读取 shell 令牌失败 err=" << GetLastError() << std::endl;
         return false;
     }
 
@@ -213,7 +204,7 @@ static bool launch_as_shell_user(const std::string& url) {
     ok = DuplicateTokenEx(tok, MAXIMUM_ALLOWED, NULL, SecurityImpersonation, TokenPrimary, &dup);
     CloseHandle(tok);
     if (!ok) {
-        std::cout << "[Main]   Failed to duplicate the token err=" << GetLastError() << std::endl;
+        std::cout << "[Main]   复制令牌失败 err=" << GetLastError() << std::endl;
         return false;
     }
 
@@ -222,18 +213,17 @@ static bool launch_as_shell_user(const std::string& url) {
     si.cb = sizeof(si);
     si.lpDesktop = (LPWSTR)L"winsta0\\default";
     PROCESS_INFORMATION pi{};
-    enable_privilege(SE_IMPERSONATE_NAME);      // required by CreateProcessWithTokenW
+    enable_privilege(SE_IMPERSONATE_NAME);      // CreateProcessWithTokenW 需要
     ok = CreateProcessWithTokenW(dup, LOGON_WITH_PROFILE, NULL, &cmd[0], 0, NULL, NULL, &si, &pi);
     DWORD err = GetLastError();
     if (!ok) {
-        std::cout << "[Main]   CreateProcessWithTokenW failed err=" << err
-            << ", trying CreateProcessAsUser" << std::endl;
+        std::cout << "[Main]   CreateProcessWithTokenW 失败 err=" << err << "，改试 CreateProcessAsUser" << std::endl;
         enable_privilege(SE_ASSIGNPRIMARYTOKEN_NAME);
         enable_privilege(SE_INCREASE_QUOTA_NAME);
         ok = CreateProcessAsUserW(dup, NULL, &cmd[0], NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
         err = GetLastError();
         if (!ok) {
-            std::cout << "[Main]   CreateProcessAsUser failed err=" << err << std::endl;
+            std::cout << "[Main]   CreateProcessAsUser 失败 err=" << err << std::endl;
             CloseHandle(dup);
             return false;
         }
@@ -264,75 +254,67 @@ static void copy_to_clipboard(const std::string& text) {
 }
 
 static void open_browser(const char* url) {
-    std::cout << "[Main] Opening: " << url << std::endl;
+    std::cout << "[Main] 访问地址: " << url << std::endl;
 
     if (!is_process_elevated()) {
         if ((INT_PTR)ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL) > 32) return;
-        std::cout << "[Main] WARNING: could not open the browser automatically. "
-            "Please visit the address above manually." << std::endl;
+        std::cout << "[Main] ⚠️ 无法自动打开浏览器，请手动访问上面的地址" << std::endl;
         return;
     }
 
-    std::cout << "[Main] Administrator privileges detected; trying to open the browser "
-        "as the logged-in user..." << std::endl;
+    std::cout << "[Main] 检测到管理员权限，尝试以登录用户权限打开浏览器…" << std::endl;
     if (launch_as_shell_user(url)) {
-        std::cout << "[Main] Browser opened with the logged-in user's privileges" << std::endl;
+        std::cout << "[Main] 已用登录用户权限打开浏览器" << std::endl;
         return;
     }
 
-    // Fallback when the token approach is unavailable: open directly (Edge may
-    // prompt about the elevated instance) and copy the URL as a safety net.
+    // 令牌方式不可用时的兜底：直接打开（可能弹出 Edge 的“以提升权限运行的实例”提示，
+    // 点「是」即可）。地址同时复制到剪贴板，保证用户总能自己粘贴打开。
     copy_to_clipboard(url);
     if ((INT_PTR)ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL) > 32) {
-        std::cout << "[Main] Tried to open directly (if the browser mentions elevated "
-            "privileges, click Yes)" << std::endl;
+        std::cout << "[Main] 已尝试直接打开（若浏览器提示“以提升权限运行”，请点「是」）" << std::endl;
     }
     else {
-        std::cout << "[Main] WARNING: could not open the browser; the address was copied "
-            "to the clipboard, please paste it manually" << std::endl;
+        std::cout << "[Main] ⚠️ 无法自动打开浏览器；地址已复制到剪贴板，请手动粘贴访问" << std::endl;
     }
 }
 
 int main() {
+    //system("pacong.exe");
     SetConsoleOutputCP(CP_UTF8);
-    std::cout << "===== BakerChat (local edition, English) =====" << std::endl;
+    std::cout << "===== BakerChat (本地版) =====" << std::endl;
 
     std::string base = get_exe_dir();
     std::string web_root = base + "\\web";
-    std::cout << "[Main] exe directory: " << base << std::endl;
-    std::cout << "[Main] web directory: " << web_root << std::endl;
+    std::cout << "[Main] exe 目录: " << base << std::endl;
+    std::cout << "[Main] web 目录: " << web_root << std::endl;
 
     Config startup_cfg;
     ConfigStatus startup_status = ConfigStatus::NoFile;
     bool has_cfg_at_start = load_config_ex(startup_cfg, startup_status);
     if (has_cfg_at_start) {
-        std::cout << "[Main] Loaded config (provider " << startup_cfg.provider
-            << ", model " << startup_cfg.model
-            << ", key length " << startup_cfg.api_key.size() << ")" << std::endl;
+        std::cout << "[Main] 已加载配置（区域 " << startup_cfg.region
+            << "，模型 " << startup_cfg.model
+            << "，Key 长度 " << startup_cfg.api_key.size() << "）" << std::endl;
     }
     else {
-        // Distinguish "no file" from "file exists but unreadable", so the user is
-        // not sent back to the setup page over and over for a key they did save.
+        // 区分"没有文件"与"文件在但读不出来"，避免误判成未配置而让用户反复填 Key
         switch (startup_status) {
         case ConfigStatus::NoFile:
-            std::cout << "[Main] Not configured: config\\settings.dat was not found; "
-                "the setup page will be opened" << std::endl;
+            std::cout << "[Main] 尚未配置：没有找到 config\\settings.dat，将引导用户配置" << std::endl;
             break;
         case ConfigStatus::EmptyFile:
-            std::cout << "[Main] Config problem: settings.dat exists but is empty; "
-                "the setup page will be opened" << std::endl;
+            std::cout << "[Main] 配置异常：settings.dat 存在但为空，将引导重新配置" << std::endl;
             break;
         case ConfigStatus::DecryptFailed:
-            std::cout << "[Main] Config problem: settings.dat cannot be decrypted "
-                "(corrupted or from an older version); the setup page will be opened "
-                "(the old file is kept)" << std::endl;
+            std::cout << "[Main] 配置异常：settings.dat 无法解密（可能损坏或来自旧版本），"
+                "将引导重新配置（原文件保留）" << std::endl;
             break;
         case ConfigStatus::NoKey:
-            std::cout << "[Main] Config problem: settings.dat is readable but has no "
-                "api_key; the setup page will be opened" << std::endl;
+            std::cout << "[Main] 配置异常：settings.dat 可读但缺少 api_key，将引导重新配置" << std::endl;
             break;
         default:
-            std::cout << "[Main] API key not configured; the setup page will be opened" << std::endl;
+            std::cout << "[Main] 尚未配置 API Key，将引导用户配置" << std::endl;
             break;
         }
     }
@@ -340,28 +322,30 @@ int main() {
     HttpServer server(8000, web_root);
 
     server.set_chat_handler([&](const std::string& body) -> std::string {
-        std::cout << "[Chat] Received: " << body.substr(0, 200) << std::endl;
+        std::cout << "[Chat] 收到: " << body.substr(0, 200) << std::endl;
 
         Config cfg;
         ConfigStatus st = ConfigStatus::NoFile;
         bool has_cfg = load_config_ex(cfg, st);
         if (!has_cfg || cfg.api_key.empty()) {
             std::string why = config_status_name(st);
-            return "{\"reply\":\"API key is not configured (settings.dat: " + why
-                + "). Open http://127.0.0.1:8000/setup to configure it.\",\"mood\":null}";
+            return "{\"reply\":\"⚠️ 尚未配置 API Key（settings.dat: " + why
+                + "），请访问 http://127.0.0.1:8000/setup 进行配置。\",\"mood\":null}";
         }
 
         std::string user_msg = json_get_str(body, "message");
         if (user_msg.empty()) user_msg = json_get_str(body, "content");
 
         std::string character = json_get_str(body, "character");
-        std::cout << "[Chat] Character: " << (character.empty() ? "(unspecified)" : character) << std::endl;
+        std::cout << "[Chat] 角色: " << (character.empty() ? "(未指定)" : character) << std::endl;
 
+        // ⭐ 检查是否为群聊模式
         bool is_group = body.find("\"is_group\":true") != std::string::npos;
         if (is_group) {
-            std::cout << "[Chat] Group chat mode is active" << std::endl;
+            std::cout << "[Chat] 💬 群聊模式已激活" << std::endl;
         }
 
+        // ⭐ 将 is_group 传入提示词加载函数
         std::string system_prompt = load_character_prompt(base, character, is_group);
 
         std::string messages = "[";
@@ -378,42 +362,41 @@ int main() {
             }
         }
 
-        // Append the current user input at the end.
+        // 把当前用户的输入追加到最后
         messages += ",{\"role\":\"user\",\"content\":\"" + json_escape(user_msg) + "\"}]";
 
         std::string err;
-        // Unified call across every supported provider / protocol.
+        // ⭐ 使用多厂商支持的统一调用接口
         std::string reply = call_llm(messages, cfg.api_key, cfg.provider,
             cfg.base_url, cfg.region, cfg.model, err);
 
         if (!err.empty()) {
-            std::cout << "[Chat] API error: " << err << std::endl;
-            return "{\"reply\":\"Error: " + json_escape(err) + "\",\"mood\":null}";
+            std::cout << "[Chat] ❌ API 错误: " << err << std::endl;
+            return "{\"reply\":\"❌ " + json_escape(err) + "\",\"mood\":null}";
         }
 
-        std::cout << "[Chat] Reply: " << reply.substr(0, 120) << std::endl;
+        std::cout << "[Chat] ✅ 回复: " << reply.substr(0, 120) << std::endl;
 
+        // 返回标准 JSON 格式
         return "{\"reply\":\"" + json_escape(reply) + "\",\"mood\":null}";
         });
-
     if (!server.start()) {
-        std::cerr << "[Main] Failed to start the HTTP server" << std::endl;
+        std::cerr << "[Main] HTTP 服务启动失败" << std::endl;
         system("pause");
         return 1;
     }
 
     Sleep(300);
     const char* url = has_cfg_at_start ? "http://127.0.0.1:8000/" : "http://127.0.0.1:8000/setup";
-    // Automation hook: with BAKER_HEADLESS=1 no browser is opened and the process
-    // stays alive until it is killed.
+    // 自动化测试用：BAKER_HEADLESS=1 时不打开浏览器、不等待 Enter，进程常驻直到被结束
     bool headless = GetEnvironmentVariableA("BAKER_HEADLESS", nullptr, 0) > 0;
     if (headless) {
-        std::cout << "\n[Main] headless mode: server is running (kill the process to exit)" << std::endl;
+        std::cout << "\n[Main] headless 模式，服务常驻（结束进程退出）" << std::endl;
         while (true) Sleep(1000);
     }
     else {
         open_browser(url);
-        std::cout << "\nBrowser opened. Press Enter to exit...\n" << std::endl;
+        std::cout << "\n浏览器已打开。按 Enter 退出...\n" << std::endl;
         std::cin.get();
     }
     server.stop();

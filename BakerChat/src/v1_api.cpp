@@ -4,7 +4,6 @@
 #include "agnes.h"
 #include "models.h"
 #include "json.hpp"
-#include "characters.h"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -26,33 +25,31 @@
 #pragma comment(lib, "ws2_32.lib")
 
 // ================================================================================
-// Local /v1 API for the ported frontend.
-// Design notes:
-//  * Conversations/messages persist to <exe>\data\conversations.json
-//    (the API key is never written there)
-//  * Single chats stream over SSE; group chats support both streaming and the
-//    frontend's actual /messages + /next non-streaming protocol
-//  * Character prompts come from <exe>\prompts\<file>.md + _rules.txt + _default.txt
+// 新版前端（chat.peilika.beer）本地 /v1 API。
+// 设计要点：
+//  * 会话/消息持久化到 <exe>\data\conversations.json（绝不写入 API Key）
+//  * 单聊使用 SSE 流式回复；群聊同时兼容流式与前端实际的 /messages + /next 非流式协议
+//  * 角色提示词沿用 <exe>\prompts\<中文名>.md + _rules.txt + _default.txt
 // ================================================================================
 
 using nlohmann::json;
 
-// ===================== Common utilities =====================
+// ===================== 通用工具 =====================
 namespace {
 
-constexpr int kHistoryLimit = 20;            // recent messages sent with a reply (do not raise)
-constexpr int kMaxAiRepliesPerTurn = 6;      // max AI turns per group round (prevents token burn)
-constexpr int kHostWindow = 12;              // the host judge only sees the last 12 messages
-constexpr int kHostMsgChars = 120;           // each message is truncated to 120 chars for the host
-constexpr int kHostMaxTokens = 192;          // host max_tokens (128 tends to truncate JSON)
-constexpr double kHostTemperature = 0.2;     // host temperature
-constexpr size_t kHostPromptLimit = 1450;    // host system prompt soft limit (chars)
+constexpr int kHistoryLimit = 20;            // 角色回复带的最近消息条数（不要加大）
+constexpr int kMaxAiRepliesPerTurn = 6;      // 群聊一轮 AI 发言上限（防前端 200 次 /next 烧 token）
+constexpr int kHostWindow = 12;              // 主持人只看最近 12 条消息
+constexpr int kHostMsgChars = 120;           // 主持人视角每条消息截断 120 字
+constexpr int kHostMaxTokens = 192;          // 主持人 max_tokens（128 时中文 JSON 容易被截断）
+constexpr double kHostTemperature = 0.2;     // 主持人 temperature
+constexpr size_t kHostPromptLimit = 1450;    // 主持人 system 目标上限（字）
 constexpr size_t kHostPromptHardLimit = 1500;
-constexpr size_t kMaxImportConversations = 200;   // per-import conversation cap
-constexpr size_t kMaxImportMessages = 50000;      // per-import message cap
-constexpr int kDataVersion = 2;                   // conversations.json schema version
+constexpr size_t kMaxImportConversations = 200;   // 单次 imports 会话上限
+constexpr size_t kMaxImportMessages = 50000;      // 单次 imports 消息上限
+constexpr int kDataVersion = 2;                   // conversations.json schema 版本
 
-// ---------- Time ----------
+// ---------- 时间 ----------
 long long now_ms() {
     using namespace std::chrono;
     return (long long)duration_cast<milliseconds>(
@@ -69,7 +66,7 @@ std::string iso_time(long long ms) {
     return std::string(buf);
 }
 
-// ---------- Random IDs ----------
+// ---------- 随机 ID ----------
 std::string gen_id(const std::string& prefix) {
     static std::mutex rng_mu;
     static std::mt19937_64 rng(
@@ -85,24 +82,55 @@ std::string gen_id(const std::string& prefix) {
     return prefix + "-" + std::to_string(now_ms()) + "-" + buf;
 }
 
-// ---------- character roster (slug <-> display name) ----------
-// The roster itself (slug / English display name / prompt file stem) lives in
-// characters.h so the HTTP layer, the legacy /chat route and this API agree.
+// ---------- 角色表（slug ↔ 中文名，与前端 Rn 映射一致） ----------
+struct CharEntry { const char* slug; const char* name; };
+const CharEntry kChars[] = {
+    { "yifeng", "伊冯" }, { "yujin", "余烬" }, { "perlica", "佩丽卡" },
+    { "bieli", "别礼" }, { "kaqier", "卡契尔" }, { "camille", "卡缪" },
+    { "aitela", "埃特拉" }, { "dapan", "大潘" }, { "antaer", "安塔尔" },
+    { "zhuangfangyi", "庄方宜" }, { "huguang", "弧光" }, { "mifei", "弭弗" },
+    { "zhouxue", "昼雪" }, { "linuo", "梨诺" }, { "tangtang", "汤汤" },
+    { "jieerpeita", "洁尔佩塔" }, { "luoxi", "洛茜" }, { "langwei", "狼卫" },
+    { "qiuli", "秋栗" }, { "aierdaila", "艾尔黛拉" }, { "aiweiwena", "艾维文娜" },
+    { "laiwanting", "莱万汀" }, { "yingshi", "萤石" }, { "jue", "诀" },
+    { "saixi", "赛希" }, { "alieshi", "阿列什" }, { "chenqianyu", "陈千语" },
+    { "junwei", "骏卫" }, { "lifeng", "黎风" }, { "niefeisi", "聂菲斯" },
+    { "adaxier", "阿达希尔" }, { "tifuluosi", "提弗洛斯" }, { "si", "祀" },
+    { "ailisha", "艾莉莎" }, { "minghe", "明河" }, { "puqiena", "噗切娜" },
+    { "masachika", "久世政近" }, { "tatsuya", "剑崎统也" }, { "yuki", "周防有希" },
+    { "ayano", "君嶋绫乃" }, { "chisaki", "更科茅咲" }, { "maria", "玛利亚" },
+    { "claude", "Claude娘" }, { "gpt", "GPT娘" }, { "deepseek", "大肥鱼" },
+    { "gemini", "Gemini娘" }, { "kimi", "Kimi娘" }, { "qwen", "通义千问娘" },
+};
 
-// The frontend may send either a slug or a display name; normalize to a slug.
+std::string slug_to_name(const std::string& slug) {
+    for (const auto& c : kChars) {
+        if (slug == c.slug) return c.name;
+    }
+    return "";
+}
+
+std::string name_to_slug(const std::string& name) {
+    for (const auto& c : kChars) {
+        if (name == c.name) return c.slug;
+    }
+    return "";
+}
+
+// 前端可能传 slug 也可能传中文名，统一成 slug
 std::string normalize_character(const std::string& in) {
     if (in.empty()) return "";
     std::string s = name_to_slug(in);
     if (!s.empty()) return s;
-    return in;   // already a slug, or an unknown character
+    return in;   // 已是 slug 或未知角色，原样保留
 }
 
-// ---------- Data model ----------
+// ---------- 数据模型 ----------
 struct V1Msg {
     int seq = 0;
     std::string side;           // "user" / "assistant"
     std::string text;
-    std::string speaker;        // character name in a group chat (display name)
+    std::string speaker;        // 群聊里的角色名（中文）
     std::string client_msg_id;
     long long ts = 0;
 };
@@ -110,20 +138,20 @@ struct V1Msg {
 struct V1Conv {
     std::string id;
     std::string title;
-    std::string character_id;   // single chat: character slug
+    std::string character_id;   // 单聊：角色 slug
     std::string mode;           // "single" / "group"
     std::string speak_mode;     // weighted / round / smart / assign
-    std::string player_role;    // admin / observer / custom
-    std::vector<std::string> members;   // group chat member slugs
-    std::vector<std::string> member_names;  // optional cache: member display names (for responses/migration)
-    std::string import_key;             // /imports idempotency dedup key (internal only)
+    std::string player_role;    // admin / observer / 自定义
+    std::vector<std::string> members;   // 群聊成员 slug
+    std::vector<std::string> member_names;  // 可选缓存：成员中文名（响应/迁移用）
+    std::string import_key;             // /imports 幂等去重键（不对外）
     std::vector<V1Msg> messages;
-    int next_seq = 0;           // seq of the last message (0 means no messages)
+    int next_seq = 0;           // 最后一条消息的 seq（0 表示没有消息）
     long long created_at = 0;
     long long last_active_at = 0;
 };
 
-std::mutex g_mu;                // guards g_convs and the persistence file
+std::mutex g_mu;                // 保护 g_convs 与持久化文件
 bool g_loaded = false;
 std::vector<V1Conv> g_convs;
 
@@ -139,8 +167,8 @@ std::string data_backup_path() {
     return data_dir_path() + "\\conversations.v1.bak.json";
 }
 
-// ---------- UTF-8 utilities ----------
-// Truncate by code point so multi-byte characters are not cut in half; returns at most max_chars characters.
+// ---------- UTF-8 工具 ----------
+// 按码点截断，避免把中文切成半个字节；返回长度不超过 max_chars 个字符。
 std::string utf8_truncate(const std::string& s, size_t max_chars,
     const std::string& suffix = "…") {
     size_t count = 0, i = 0;
@@ -188,7 +216,7 @@ std::string trim_ws(const std::string& s) {
     return s.substr(a, b - a);
 }
 
-// Convert a UTF-8 path to wide chars and move/rename the file
+// 把 UTF-8 路径转成宽字符并移动/重命名文件
 bool move_file_utf8(const std::string& from, const std::string& to) {
     auto u2w = [](const std::string& s) -> std::wstring {
         int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
@@ -215,7 +243,7 @@ std::string dump_json(const json& j) {
     return j.dump(-1, ' ', false, json::error_handler_t::replace);
 }
 
-// ---------- Small JSON helpers ----------
+// ---------- JSON 取值小工具 ----------
 bool parse_body(const std::string& body, json& out) {
     if (body.empty()) { out = json::object(); return true; }
     try {
@@ -256,11 +284,11 @@ std::vector<std::string> jstrarr(const json& j, const char* key) {
     return out;
 }
 
-// ---------- schema normalization ----------
+// ---------- schema 归一化 ----------
 std::string normalize_side(const std::string& raw) {
     std::string s = lower_ascii(trim_ws(raw));
     if (s == "assistant" || s == "other") return "assistant";
-    return "user";   // mine / user / missing / unknown
+    return "user";   // mine / user / 缺失 / 未知
 }
 
 std::string normalize_member_slug(const std::string& raw) {
@@ -268,17 +296,17 @@ std::string normalize_member_slug(const std::string& raw) {
     if (s.empty()) return "";
     std::string slug = name_to_slug(s);
     if (!slug.empty()) return slug;
-    return s;   // already a slug or an unknown character: keep as-is, never lose data
+    return s;   // 已是 slug 或未知角色：原样保留，不丢数据
 }
 
-// Parse and normalize one conversation; dirty=true means the field shape needs migration/rewrite.
+// 解析并归一化单个会话；dirty=true 表示字段形状需要迁移/重写。
 bool parse_conv_json(const json& cj, V1Conv& c, bool& dirty) {
     if (!cj.is_object()) return false;
 
     c.id = trim_ws(jstr(cj, "id"));
     if (c.id.empty()) { c.id = gen_id("conv"); dirty = true; }
     c.title = jstr(cj, "title");
-    // single-chat character_id: normalize the display name to a slug (the frontend binds characters by slug); keep unknown names as-is
+    // 单聊 character_id：中文名归一成 slug（前端按 slug 绑定角色）；未知名字原样保留
     const std::string raw_character_id = jstr(cj, "character_id");
     c.character_id = raw_character_id;
     if (!raw_character_id.empty()) {
@@ -299,7 +327,7 @@ bool parse_conv_json(const json& cj, V1Conv& c, bool& dirty) {
     else if (mode == "single") c.mode = "single";
     else { c.mode.clear(); dirty = true; }
 
-    // members: may contain display names or be missing
+    // members：可能混入中文名，也可能缺失
     std::set<std::string> seen;
     if (cj.contains("members")) {
         if (cj["members"].is_array()) {
@@ -336,7 +364,7 @@ bool parse_conv_json(const json& cj, V1Conv& c, bool& dirty) {
         }
     }
 
-    // messages: normalize side, fill in missing seq/ts, never drop messages
+    // messages：side 归一、缺 seq/ts 补齐，绝不丢消息
     const long long base_ts = c.created_at > 0 ? c.created_at : now_ms();
     int running_seq = 0;
     int index = 0;
@@ -370,7 +398,7 @@ bool parse_conv_json(const json& cj, V1Conv& c, bool& dirty) {
         }
     }
 
-    // Infer a missing mode / title
+    // 推断缺失的 mode / title
     if (c.mode.empty()) {
         c.mode = (c.members.size() >= 2) ? "group" : "single";
         dirty = true;
@@ -379,7 +407,7 @@ bool parse_conv_json(const json& cj, V1Conv& c, bool& dirty) {
     if (c.title.empty()) {
         if (c.mode == "group") {
             for (size_t i = 0; i < c.member_names.size(); ++i) {
-                if (i) c.title += ", ";
+                if (i) c.title += "、";
                 c.title += c.member_names[i];
             }
         }
@@ -387,7 +415,7 @@ bool parse_conv_json(const json& cj, V1Conv& c, bool& dirty) {
             std::string n = slug_to_name(c.character_id);
             c.title = n.empty() ? c.character_id : n;
         }
-        if (c.title.empty()) c.title = "Conversation";
+        if (c.title.empty()) c.title = "会话";
         dirty = true;
     }
 
@@ -399,7 +427,7 @@ bool parse_conv_json(const json& cj, V1Conv& c, bool& dirty) {
     return true;
 }
 
-void save_locked();   // write back to v2 after migration/repair
+void save_locked();   // 迁移/修复后写回 v2
 
 void ensure_loaded_locked() {
     if (g_loaded) return;
@@ -440,14 +468,14 @@ void ensure_loaded_locked() {
     }
 
     if (root_key.empty()) {
-        // Corrupt file: rename it for the record and start with an empty store (never overwrite silently)
+        // 文件损坏：重命名留档，以空库启动（不静默覆盖）
         const std::string corrupt = data_dir_path() + "\\conversations.corrupt-"
             + local_timestamp() + ".json";
         bool moved = move_file_utf8(path, corrupt);
-        std::cout << "[v1] ❌ Conversation file corrupt ("
-            << (parsed ? "unrecognized root structure" : "JSON parse failed")
-            << "), renamed to: " << corrupt
-            << (moved ? "" : " (rename failed, check manually)") << std::endl;
+        std::cout << "[v1] ❌ 会话文件损坏（"
+            << (parsed ? "根结构无法识别" : "JSON 解析失败")
+            << "），已重命名为: " << corrupt
+            << (moved ? "" : "（重命名失败，请手工检查）") << std::endl;
         return;
     }
 
@@ -461,12 +489,12 @@ void ensure_loaded_locked() {
                 g_convs.push_back(std::move(c));
             }
             else {
-                dirty = true;   // invalid entry: mark the store for migration but keep parsed data
+                dirty = true;   // 非法条目：整体标记迁移，但保留已解析数据
             }
         }
     }
     catch (const std::exception& e) {
-        std::cout << "[v1] ⚠️ Exception while loading conversations (parsed part kept): " << e.what() << std::endl;
+        std::cout << "[v1] ⚠️ 加载会话时出现异常（已保留已解析部分）: " << e.what() << std::endl;
         dirty = true;
     }
 
@@ -476,23 +504,23 @@ void ensure_loaded_locked() {
     const bool need_migrate = dirty || !parsed || root_key != "conversations"
         || version < kDataVersion;
     if (!need_migrate) {
-        std::cout << "[v1] Loaded " << g_convs.size() << " conversations / "
-            << total_msgs << " messages (schema v" << version << ")" << std::endl;
+        std::cout << "[v1] 已加载 " << g_convs.size() << " 个会话 / "
+            << total_msgs << " 条消息（schema v" << version << "）" << std::endl;
         return;
     }
 
-    // Back up the original v1 file before migrating (an existing backup is not overwritten)
+    // 迁移前先备份 v1 原文件（备份已存在则不覆盖）
     if (read_file(data_backup_path()).empty()) {
         write_file(data_backup_path(), text);
     }
     save_locked();
-    std::cout << "[v1] Schema migration done → v" << kDataVersion << " ("
-        << g_convs.size() << " conversations / " << total_msgs << " messages), backup: "
+    std::cout << "[v1] 已完成 schema 迁移 → v" << kDataVersion << "（"
+        << g_convs.size() << " 个会话 / " << total_msgs << " 条消息），备份: "
         << data_backup_path() << std::endl;
 }
 
-// Take a snapshot before writing: 12 rolling slots (one per 5 minutes), keeping roughly the last hour.
-// Purpose: data can still be recovered after an accidental delete / bad write / process crash.
+// 写盘前留一份快照：12 个滚动槽位（每 5 分钟一个），约保留最近 1 小时。
+// 目的：误删目录 / 写坏文件 / 进程崩溃时，数据仍可找回。
 void snapshot_before_save_locked() {
     const std::string path = data_file_path();
     std::string prev = read_file(path);
@@ -564,7 +592,7 @@ int add_msg_locked(V1Conv& c, const std::string& side, const std::string& text,
     return seq;
 }
 
-// Idempotency check: find the user message for client_msg_id and the assistant reply after it
+// 幂等检查：找到 client_msg_id 对应的用户消息以及其后的 assistant 回复
 bool find_duplicate_locked(const V1Conv& c, const std::string& cid,
     int& user_seq, bool& has_reply, std::string& reply) {
     if (cid.empty()) return false;
@@ -585,7 +613,7 @@ bool find_duplicate_locked(const V1Conv& c, const std::string& cid,
     return false;
 }
 
-// When the player plays a member (player_role = the character's display name), that character is excluded from the AI candidates
+// 玩家扮演某个成员时（player_role = 角色中文名），该角色不参与 AI 候选
 int replies_in_turn(const V1Conv& c);
 
 std::string player_role_slug(const V1Conv& c) {
@@ -602,11 +630,11 @@ std::vector<std::string> ai_candidates(const V1Conv& c) {
         if (!player.empty() && m == player) continue;
         out.push_back(m);
     }
-    return out;   // empty when the player plays every member: /next returns done immediately (stop_reason=END)
+    return out;   // 全员都被玩家扮演时返回空：/next 直接 done（stop_reason=END）
 }
 
-// Group chat: pick the next speaker by rotating through the candidate members in order.
-// Priority: assign_speaker (explicit) > mentions (@-mentions) > rotation.
+// 群聊：按候选成员顺序轮转选择下一位发言者。
+// 优先级：assign_speaker（指定）> mentions（@ 点名）> 轮转。
 std::string choose_speaker(const V1Conv& c, const std::string& assign_speaker,
     const std::vector<std::string>& mentions = {}) {
     std::vector<std::string> cands = ai_candidates(c);
@@ -627,7 +655,7 @@ std::string choose_speaker(const V1Conv& c, const std::string& assign_speaker,
     return cands[(size_t)reply_count % cands.size()];
 }
 
-// How many characters have already spoken this round (after the last user message)
+// 当前这一轮（最后一条 user 消息之后）已经由几个角色发言
 int replies_in_turn(const V1Conv& c) {
     int n = 0;
     for (auto it = c.messages.rbegin(); it != c.messages.rend(); ++it) {
@@ -637,7 +665,7 @@ int replies_in_turn(const V1Conv& c) {
     return n;
 }
 
-// ---------- JSON output ----------
+// ---------- JSON 输出 ----------
 json msg_json(const V1Msg& m) {
     json j;
     j["seq"] = m.seq;
@@ -678,7 +706,7 @@ json conv_json(const V1Conv& c) {
     return j;
 }
 
-// ===================== HTTP sending =====================
+// ===================== HTTP 发送 =====================
 const char* status_text(int status) {
     switch (status) {
     case 200: return "OK";
@@ -773,7 +801,7 @@ void set_nodelay(SOCKET s) {
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (char*)&yes, sizeof(yes));
 }
 
-// ---------- Request parsing ----------
+// ---------- 请求解析 ----------
 struct PathInfo {
     std::string path;
     std::vector<std::string> segs;
@@ -837,22 +865,18 @@ PathInfo parse_path(const std::string& raw) {
     return pi;
 }
 
-// ===================== LLM prompt assembly =====================
+// ===================== LLM 提示词 =====================
 std::string load_system_prompt(const std::string& base, const std::string& character,
     bool is_group) {
     std::string sys;
     if (!character.empty()) {
-        // Resolve the display name / slug to the ASCII prompt file stem.
-        std::string file = char_file_for_name(character);
-        if (file.empty()) file = char_file_for_slug(character);
-        sys = read_file(base + "\\prompts\\" + file + ".md");
+        sys = read_file(base + "\\prompts\\" + character + ".md");
     }
     if (sys.empty()) {
         sys = read_file(base + "\\prompts\\_default.txt");
     }
     if (sys.empty()) {
-        sys = "You are a helpful assistant. Follow these rules:\n"
-            "1. Answer concisely and clearly\n2. Always answer in English";
+        sys = "你是一个专业的助手。请严格遵守：\n1. 回答简洁明了\n2. 用中文回答";
     }
     std::string rules = read_file(base + "\\prompts\\_rules.txt");
     if (!rules.empty()) {
@@ -860,26 +884,24 @@ std::string load_system_prompt(const std::string& base, const std::string& chara
         sys += rules;
     }
     if (is_group) {
-        sys += "\n\n[System note: you are in a multi-character group chat. "
-            "Several characters and the user are present.\n"
-            "1. Read the history carefully and tell which character is speaking.\n"
-            "2. Reply the way you would in a chat app: natural, concise, no essays.\n"
-            "3. Output only your reply. Do not prefix it with \"(Name):\" — "
-            "the frontend adds your name automatically.\n"
-            "4. You can only see this group's history; you cannot see private chats "
-            "with other characters, and you must not pretend to know them.]";
+        sys += "\n\n[系统特别提示：你现在处于一个多人群聊中。群里有多个角色和用户（User）。\n"
+            "1. 请注意查看历史记录，分辨是哪个角色在说话。\n"
+            "2. 你的回复请自然地参与讨论，不要长篇大论，像发微信一样简短。\n"
+            "3. 请直接输出你的回复内容，不要说“（" + character + "）：”这种前缀，前端会自动加上你的名字。\n"
+            "4. 你只能看到本群聊内的记录，看不到与其它角色的私聊，也不要假装知道其它会话的内容。]";
     }
     return sys;
 }
 
 std::string character_prompt(const std::string& base, const std::string& slug, bool group) {
-    // Unknown slugs keep the raw value and fall back to the default prompt.
-    return load_system_prompt(base, slug, group);
+    std::string name = slug_to_name(slug);
+    if (name.empty()) name = slug;   // 未知角色尝试用 slug 当文件名，找不到会走默认提示词
+    return load_system_prompt(base, name, group);
 }
 
-// Per-message "how to speak" switches.
+// 每条消息请求里与“怎么说话”相关的开关
 struct GenOptions {
-    bool immersive = true;      // immersive: no parenthesized actions/expressions
+    bool immersive = true;      // 沉浸式：不写括号动作/神态
     bool think = false;
     bool time_enabled = false;
     std::string local_time;
@@ -887,7 +909,7 @@ struct GenOptions {
 
 GenOptions options_from_request(const json& req, bool group) {
     GenOptions o;
-    // Group bubbles support parenthesized actions; single chats follow user settings.
+    // 群聊里角色可以有括号动作（前端气泡支持），单聊按用户设置
     o.immersive = group ? false : jbool(req, "immersive", true);
     o.think = jbool(req, "think", false);
     o.time_enabled = jbool(req, "time_enabled", false);
@@ -895,32 +917,28 @@ GenOptions options_from_request(const json& req, bool group) {
     return o;
 }
 
-// In backend mode the frontend sends neither a character card nor history, so the
-// system prompt and style rules must be completed here.
+// 后端模式下前端不发角色卡/历史，系统提示词与风格规则必须由后端补齐
 std::string style_rules(const GenOptions& o) {
     std::string r;
     if (o.immersive) {
-        r += "\n\n[Immersive dialogue rules (highest priority)]\n"
-            "Output only the character's spoken lines. Never write actions, expressions, "
-            "scenes or inner thoughts inside parentheses; never write narration with *asterisks*; "
-            "never speak for the user; never prefix the reply with \"(Character):\".";
+        r += "\n\n[沉浸式对话规则（最高优先级）]\n"
+            "只输出角色要说的台词本身。禁止任何括号内的动作、神态、情景、内心描写，"
+            "禁止用 *星号* 写旁白，不要替用户说话，也不要加“（角色名）：”这类前缀。";
     }
     else {
-        r += "\n\n[Reply style rules (mandatory)]\n"
-            "Spoken lines are the main body; actions and expressions may go in parentheses, "
-            "but a reply must never consist only of description. Do not restate what the other "
-            "side or you just said; do not write telegraphic fragments; do not add a \"deep\" "
-            "closing line; do not pad with cliches like \"the air went silent for a moment\".";
+        r += "\n\n[回复风格规则（强制）]\n"
+            "台词是主体，动作与神态可以写在括号里，但不要整条只有描写。"
+            "不要复述对方或自己刚说过的话，不要写成电报体短句，不要在段尾升华，"
+            "不要堆砌“空气安静了一瞬”之类的套话。";
     }
     if (o.time_enabled && !o.local_time.empty()) {
-        r += "\n\n[Time awareness]\nThe user's local time is: " + o.local_time
-            + ". You may reference it naturally, but do not mechanically announce the time.";
+        r += "\n\n[时间感知]\n用户的本地时间是：" + o.local_time
+            + "。回答时可以自然参考这个时间，但不要机械报时。";
     }
     return r;
 }
 
-// Assemble the conversation history into OpenAI-style chat messages. In group
-// chats each assistant message carries a [Speaker] prefix.
+// 把会话历史拼成 OpenAI chat messages；assistant 消息在群聊里带上 [名字] 前缀
 std::string run_llm(const Config& cfg, const V1Conv& conv, const std::string& system_prompt,
     const GenOptions& opt, const StreamDelta& on_delta, std::string& err_out) {
     json msgs = json::array();
@@ -933,13 +951,13 @@ std::string run_llm(const Config& cfg, const V1Conv& conv, const std::string& sy
         if (m.side != "user" && m.side != "assistant") continue;
         std::string content = m.text;
         if (m.side == "assistant" && conv.mode == "group" && !m.speaker.empty()) {
-            content = "[" + m.speaker + "]: " + content;
+            content = "[" + m.speaker + "]：" + content;
         }
         msgs.push_back(json{ {"role", m.side == "assistant" ? "assistant" : "user"},
                              {"content", content} });
     }
     if (msgs.size() == 1) {
-        msgs.push_back(json{ {"role", "user"}, {"content", "(continue)"} });
+        msgs.push_back(json{ {"role", "user"}, {"content", "（请继续）"} });
     }
     return call_llm_stream(dump_json(msgs), cfg.api_key, cfg.provider, cfg.base_url,
         cfg.region, cfg.model, on_delta, err_out);
@@ -951,20 +969,18 @@ bool load_ready_config(Config& cfg) {
     return !cfg.api_key.empty();
 }
 
-// Include the concrete reason (no file / broken file / no key) so the user can
-// tell "never configured" from "configured but the key was lost".
+// 带上具体原因（没文件 / 文件坏了 / 没 Key），方便用户判断是"没配"还是"配了但丢了"
 std::string no_key_message() {
     Config tmp;
     ConfigStatus st = ConfigStatus::NoFile;
     load_config_ex(tmp, st);
-    return std::string("No valid API key is configured (settings.dat: ")
-        + config_status_name(st) + "). Open http://127.0.0.1:8000/setup "
-        "to configure one, then try again.";
+    return std::string("尚未配置有效的 API Key（settings.dat: ")
+        + config_status_name(st) + "），请访问 http://127.0.0.1:8000/setup 配置后再试";
 }
 
-// ===================== Group-chat host (lightweight LLM judge to save tokens) =====================
+// ===================== 群聊主持人（轻量 LLM 判定，省 token） =====================
 
-// Host model: cfg.host_model → provider default model → cfg.model (default_model_for is empty for the custom provider)
+// 主持人模型：cfg.host_model → 厂商默认模型 → cfg.model（custom 厂商 default_model_for 为空）
 std::string host_model_for(const Config& cfg) {
     if (!cfg.host_model.empty()) return cfg.host_model;
     std::string m = default_model_for(cfg.provider);
@@ -972,8 +988,7 @@ std::string host_model_for(const Config& cfg) {
     return cfg.model;
 }
 
-// ---------- One-line biography for the host prompt (from _bios.json, or derived
-// from the first intro line of the md file; cached in memory) ----------
+// ---------- 主持人提示词用的一句话简介（_bios.json 或从 md 首句派生，内存缓存） ----------
 std::mutex g_bios_mu;
 std::map<std::string, std::string> g_bios;
 bool g_bios_file_loaded = false;
@@ -987,17 +1002,17 @@ std::string derive_bio_from_md(const std::string& md, const std::string& name) {
         std::string t = trim_ws(line);
         if (t.empty()) continue;
         if (t.rfind("##", 0) == 0) {
-            if (t.find("Page Introduction") != std::string::npos) in_intro = true;
+            if (t.find("页面起始介绍") != std::string::npos) in_intro = true;
             continue;
         }
         if (t[0] == '#') continue;
         bool quote_line = (t[0] == '>');
         if (quote_line) t = trim_ws(t.substr(1));
-        // Strip quotes / bold markers / list markers
+        // 去掉引号/加粗/列表符号
         while (!t.empty() && (t[0] == '-' || t[0] == '*' || t[0] == '>' || t[0] == ' ')) t.erase(0, 1);
         while (!t.empty()) {
             char c = t.front();
-            if (c == '"' || c == '\'' || (unsigned char)c == 0xE2) {   // UTF-8 quote characters are handled separately
+            if (c == '"' || c == '\'' || (unsigned char)c == 0xE2) {   // “ 等 UTF-8 引号另处理
                 if (c == '"' || c == '\'') { t.erase(0, 1); continue; }
             }
             break;
@@ -1021,10 +1036,10 @@ std::string derive_bio_from_md(const std::string& md, const std::string& name) {
         if (candidates.size() >= 4) break;
     }
     std::string text = candidates.empty() ? "" : candidates.front();
-    if (text.empty()) return name + " is an Operator of Endfield.";
-    // Take the first sentence.
+    if (text.empty()) return name + "是终末地的干员。";
+    // 取第一句（中文/英文句号）
     size_t cut = text.size();
-    for (const char* term : { ".", "!", "?", "\n" }) {
+    for (const char* term : { "。", "！", "？", "!", "?", "\n" }) {
         size_t p = text.find(term);
         if (p != std::string::npos && p + strlen(term) < cut) cut = p + strlen(term);
     }
@@ -1050,15 +1065,13 @@ std::string bio_for(const std::string& name) {
                         }
                     }
                 }
-                catch (...) { /* corrupt _bios.json is ignored; fall back to deriving from md */ }
+                catch (...) { /* 损坏的 _bios.json 忽略，走 md 派生 */ }
             }
         }
         auto it = g_bios.find(name);
         if (it != g_bios.end()) return it->second;
     }
-    std::string file = char_file_for_name(name);
-    if (file.empty()) file = name;
-    std::string md = read_file(get_exe_dir() + "\\prompts\\" + file + ".md");
+    std::string md = read_file(get_exe_dir() + "\\prompts\\" + name + ".md");
     std::string bio = derive_bio_from_md(md, name);
     std::lock_guard<std::mutex> lk(g_bios_mu);
     auto it = g_bios.find(name);
@@ -1067,7 +1080,7 @@ std::string bio_for(const std::string& name) {
     return bio;
 }
 
-// ---------- Host system prompt (< 1500 chars: names + bios + recent window) ----------
+// ---------- 主持人 system prompt（<1500 字，只有名字+简介+最近窗口） ----------
 std::string build_host_system(const V1Conv& conv, const std::vector<std::string>& cands) {
     std::string member_plain;
     std::string member_lines;
@@ -1077,32 +1090,30 @@ std::string build_host_system(const V1Conv& conv, const std::vector<std::string>
         std::string name = slug_to_name(cands[i]);
         if (name.empty()) name = cands[i];
         if (!added.insert(name).second) continue;
-        if (!member_plain.empty()) member_plain += ", ";
+        if (!member_plain.empty()) member_plain += "、";
         member_plain += name;
-        member_lines += "- " + name + ": " + utf8_truncate(bio_for(name), 40) + "\n";
+        member_lines += "- " + name + "：" + utf8_truncate(bio_for(name), 40) + "\n";
     }
     const std::string base =
-        "You are the group-chat host. Your only job is to pick the next speaker "
-        "from the candidate members.\n"
-        "[Candidate members]\nMembers: " + member_plain + "\n" + member_lines;
+        "你是群聊主持人，只负责从候选成员中选出下一位发言者。\n"
+        "【候选成员】\n成员列表：" + member_plain + "\n" + member_lines;
     const std::string footer =
-        "\n[Requirements]\n"
-        "1. Pick exactly one candidate; output END to end this round.\n"
-        "2. Output strict JSON only; no explanation, no Markdown:\n"
-        "{\"next\":\"candidate name or END\",\"reason\":\"one sentence\",\"search\":false}\n";
+        "\n【要求】\n"
+        "1. 只能从候选成员里选一位；也可以输出 END 表示本轮结束。\n"
+        "2. 只输出严格 JSON，不要解释、不要 Markdown：\n"
+        "{\"next\":\"角色中文名或END\",\"reason\":\"一句话\",\"search\":false}\n";
 
-    // Recent window (at most 12 messages, 120 chars each; shrink progressively
-    // when over budget).
+    // 最近窗口（最多 12 条，每条最多 120 字；超预算时逐级压缩）
     struct HistLine { std::string who; std::string text; };
     std::vector<HistLine> raw;
     for (size_t i = conv.messages.size(); i-- > 0 && (int)raw.size() < kHostWindow;) {
         const V1Msg& m = conv.messages[i];
         HistLine h;
         if (m.side == "assistant") {
-            h.who = m.speaker.empty() ? std::string("Character") : m.speaker;
+            h.who = m.speaker.empty() ? std::string("角色") : m.speaker;
         }
         else {
-            h.who = "User";
+            h.who = "用户";
         }
         h.text = m.text;
         raw.push_back(h);
@@ -1112,10 +1123,10 @@ std::string build_host_system(const V1Conv& conv, const std::vector<std::string>
     auto compose = [&](int n, int per_chars) -> std::string {
         std::string s = base;
         if (n > 0) {
-            s += "[Recent messages]\n";
+            s += "【最近消息】\n";
             const size_t start = raw.size() - (size_t)n;
             for (size_t i = start; i < raw.size(); ++i) {
-                s += raw[i].who + ": " + utf8_truncate(raw[i].text, (size_t)per_chars) + "\n";
+                s += raw[i].who + "：" + utf8_truncate(raw[i].text, (size_t)per_chars) + "\n";
             }
         }
         s += footer;
@@ -1135,7 +1146,7 @@ std::string build_host_system(const V1Conv& conv, const std::vector<std::string>
     return s;
 }
 
-// ---------- Defensive host JSON parsing ----------
+// ---------- 主持人 JSON 防呆解析 ----------
 struct HostDecision {
     enum Kind { Invalid, Next, End } kind = Invalid;
     std::string slug;
@@ -1147,7 +1158,7 @@ std::string json_string_field(const json& j, const char* key) {
     return "";
 }
 
-// Strip leading/trailing quotes, backticks and Chinese punctuation: the model often returns values like "Perlica" or Perlica.
+// 去掉首尾的引号 / 反引号 / 中英文标点：模型常返回「"佩丽卡"。」「佩丽卡。」这类值
 std::string strip_wrapping(std::string s) {
     s = trim_ws(s);
     static const char* kAscii = "\"'`,.:;!? ";
@@ -1171,7 +1182,7 @@ HostDecision parse_host_decision(const std::string& raw, const std::vector<std::
     std::string s = trim_ws(raw);
     if (s.empty()) return d;
 
-    // strip the ```json ... ``` fence
+    // 去掉 ```json ... ``` 围栏
     auto fence = s.find("```");
     if (fence != std::string::npos) {
         size_t start = fence + 3;
@@ -1181,16 +1192,16 @@ HostDecision parse_host_decision(const std::string& raw, const std::vector<std::
         s = (end == std::string::npos) ? s.substr(start) : s.substr(start, end - start);
     }
 
-    // take everything from the first { to the last }
+    // 取第一个 { 到最后一个 }
     auto lb = s.find('{');
     auto rb = s.rfind('}');
-    // no JSON: the model may have returned just a name, so match it as one
+    // 没有 JSON 时：模型可能只回了一个名字，直接按名字匹配
     auto try_bare = [&]() -> HostDecision {
         HostDecision b;
         std::string bare = strip_wrapping(s);
         if (bare.empty() || bare.size() > 24) return b;
         const std::string lower_bare = lower_ascii(bare);
-        if (lower_bare == "end" || lower_bare == "none" || lower_bare == "stop") {
+        if (lower_bare == "end" || bare == "结束" || bare == "本轮结束") {
             b.kind = HostDecision::End;
             return b;
         }
@@ -1224,11 +1235,11 @@ HostDecision parse_host_decision(const std::string& raw, const std::vector<std::
     if (val.empty()) return try_bare();
 
     const std::string lower = lower_ascii(val);
-    if (lower == "end" || lower == "none" || lower == "stop" || lower == "no one") {
+    if (lower == "end" || val == "结束" || val == "本轮结束" || val == "无" || val == "none") {
         d.kind = HostDecision::End;
         return d;
     }
-    // 1) exact match on the display name / slug
+    // 1) 精确匹配中文名 / slug
     for (const auto& cand : cands) {
         std::string name = slug_to_name(cand);
         if ((!name.empty() && val == name) || val == cand) {
@@ -1237,7 +1248,7 @@ HostDecision parse_host_decision(const std::string& raw, const std::vector<std::
             return d;
         }
     }
-    // 2) unique substring match (e.g. "Ember (Oathbound Legion)")
+    // 2) 唯一子串匹配（如 "余烬（铁誓军）"）
     std::string found;
     int count = 0;
     for (const auto& cand : cands) {
@@ -1254,38 +1265,38 @@ HostDecision parse_host_decision(const std::string& raw, const std::vector<std::
         return d;
     }
 
-    // 3) fallback: the whole text is just one name
+    // 3) 兜底：整段文本就是一个名字
     return try_bare();
 }
 
-// ---------- Host call ----------
+// ---------- 主持人调用 ----------
 HostDecision call_host_judge(const Config& cfg, const V1Conv& conv,
     const std::vector<std::string>& cands, std::string& err_out) {
     err_out.clear();
     const std::string model = host_model_for(cfg);
     if (model.empty()) {
-        err_out = "No host model configured";
+        err_out = "未配置主持人模型";
         return HostDecision();
     }
     json msgs = json::array();
     msgs.push_back(json{ {"role", "system"}, {"content", build_host_system(conv, cands)} });
-    msgs.push_back(json{ {"role", "user"}, {"content", "Decide who speaks next and output JSON only."} });
+    msgs.push_back(json{ {"role", "user"}, {"content", "请判断下一位发言者，只输出 JSON。"} });
     std::string raw = call_llm_opts(dump_json(msgs), cfg.api_key, cfg.provider,
         cfg.base_url, cfg.region, model, kHostMaxTokens, kHostTemperature, err_out);
     if (!err_out.empty()) return HostDecision();
     HostDecision d = parse_host_decision(raw, cands);
     if (d.kind == HostDecision::Invalid) {
-        err_out = "The host returned an invalid decision";
-        // Log the raw reply: tells whether the model disobeyed or parsing missed it.
+        err_out = "主持人返回无效判定";
+        // 打出原始返回，便于判断是模型不听话还是解析没覆盖到
         std::string shown = raw.size() > 200 ? raw.substr(0, 200) + "…" : raw;
-        std::cout << "[v1] host raw response (" << raw.size() << "B): " << shown << std::endl;
+        std::cout << "[v1] 主持人原始返回(" << raw.size() << "B): " << shown << std::endl;
     }
     return d;
 }
 
-// ---------- Per-round host circuit breaker (memory only, never persisted) ----------
+// ---------- 每轮主持人熔断（只在内存里，不落盘） ----------
 std::mutex g_host_mu;
-std::map<std::string, long long> g_host_failed_turn;   // conv_id → user message seq of this round
+std::map<std::string, long long> g_host_failed_turn;   // conv_id → 本轮 user 消息 seq
 
 long long current_turn_seq(const V1Conv& c) {
     for (auto it = c.messages.rbegin(); it != c.messages.rend(); ++it) {
@@ -1299,7 +1310,7 @@ bool host_circuit_open(const std::string& conv_id, long long turn) {
     auto it = g_host_failed_turn.find(conv_id);
     if (it == g_host_failed_turn.end()) return false;
     if (it->second != turn) {
-        g_host_failed_turn.erase(it);   // new round: reset the circuit breaker
+        g_host_failed_turn.erase(it);   // 新的一轮，复位熔断
         return false;
     }
     return true;
@@ -1310,7 +1321,7 @@ void host_mark_failed(const std::string& conv_id, long long turn) {
     g_host_failed_turn[conv_id] = turn;
 }
 
-// ---------- Rotation fallback (skip the previous speaker) ----------
+// ---------- 轮转回退（跳过上一位发言者） ----------
 std::string rotate_speaker(const V1Conv& c, const std::vector<std::string>& cands) {
     if (cands.empty()) return "";
     if (cands.size() == 1) return cands[0];
@@ -1327,7 +1338,7 @@ std::string rotate_speaker(const V1Conv& c, const std::vector<std::string>& cand
     return cands[(idx + 1) % cands.size()];
 }
 
-// ===================== multipart / imports parsing =====================
+// ===================== multipart / imports 解析 =====================
 struct MultipartPart {
     std::string name;
     std::string filename;
@@ -1351,7 +1362,7 @@ std::vector<MultipartPart> parse_multipart(const std::string& content_type,
     size_t cursor = body.find(delim);
     while (cursor != std::string::npos) {
         size_t p = cursor + delim.size();
-        if (p + 2 <= body.size() && body.compare(p, 2, "--") == 0) break;   // terminating boundary
+        if (p + 2 <= body.size() && body.compare(p, 2, "--") == 0) break;   // 结束 boundary
         if (p + 2 <= body.size() && body.compare(p, 2, "\r\n") == 0) p += 2;
         else if (p < body.size() && body[p] == '\n') p += 1;
 
@@ -1400,8 +1411,8 @@ struct ImportMsg {
 
 struct ImportedConv {
     std::string kind;      // single / group
-    std::string name;      // character name / group name
-    std::string slug;      // single-chat character slug
+    std::string name;      // 角色名 / 群名
+    std::string slug;      // 单聊角色 slug
     std::vector<std::string> member_slugs;
     std::vector<std::string> member_names;
     std::vector<ImportMsg> messages;
@@ -1442,7 +1453,7 @@ void collect_import_convs(const json& pkg, std::vector<ImportedConv>& out) {
                 ic.member_names = member_names;
                 if (ic.name.empty()) {
                     for (size_t i = 0; i < member_names.size(); ++i) {
-                        if (i) ic.name += ", ";
+                        if (i) ic.name += "、";
                         ic.name += member_names[i];
                     }
                 }
@@ -1459,12 +1470,12 @@ void collect_import_convs(const json& pkg, std::vector<ImportedConv>& out) {
                 im.side = normalize_side(jstr(mj, "side"));
                 im.text = jstr(mj, "text");
                 im.speaker = jstr(mj, "speaker");
-                if (im.text.empty() && !jstr(mj, "image").empty()) im.text = "[Image]";
+                if (im.text.empty() && !jstr(mj, "image").empty()) im.text = "[图片]";
                 if (im.text.empty()) continue;
                 ic.messages.push_back(std::move(im));
             }
-            // Keep conversations without messages: they are later counted in matched by "already exists";
-            // otherwise the frontend treats conversations==0 as a seeding failure and recreates conversations repeatedly.
+            // 保留没有消息的会话：后续按"是否已存在"计入 matched，
+            // 前端把 conversations==0 当作播种失败会反复重建会话
             out.push_back(std::move(ic));
         }
     }
@@ -1491,7 +1502,7 @@ std::string import_key_for(const ImportedConv& ic) {
     return buf;
 }
 
-// Already-imported keys live in data/imports.json so idempotency survives restarts
+// 已导入过的 key 存在 data/imports.json，跨会话/重启保持幂等
 std::set<std::string> g_import_keys;
 bool g_import_keys_loaded = false;
 
@@ -1508,7 +1519,7 @@ void ensure_import_keys_locked() {
             }
         }
     }
-    catch (...) { /* corrupt: ignore */ }
+    catch (...) { /* 损坏忽略 */ }
 }
 
 void save_import_keys_locked() {
@@ -1518,7 +1529,7 @@ void save_import_keys_locked() {
     write_file(data_dir_path() + "\\imports.json", dump_json(j));
 }
 
-// ===================== Endpoint implementations =====================
+// ===================== 各接口实现 =====================
 
 void handle_characters(SOCKET s) {
     json items = json::array();
@@ -1537,7 +1548,7 @@ void handle_characters(SOCKET s) {
 
 void handle_models(SOCKET s) {
     Config cfg;
-    load_config(cfg);   // still return the list when not configured; the frontend only uses it for display
+    load_config(cfg);   // 没配置也返回清单，前端仅用于展示
     std::vector<std::string> models = get_provider_models(cfg.provider);
     if (!cfg.model.empty()) {
         if (std::find(models.begin(), models.end(), cfg.model) == models.end()) {
@@ -1580,7 +1591,7 @@ void handle_conversations_list(SOCKET s) {
 void handle_conversations_create(SOCKET s, const std::string& body) {
     json req;
     if (!parse_body(body, req)) {
-        send_error(s, 400, "bad_request", "Request body is not valid JSON");
+        send_error(s, 400, "bad_request", "请求体不是合法 JSON");
         return;
     }
 
@@ -1610,13 +1621,13 @@ void handle_conversations_create(SOCKET s, const std::string& body) {
         c.player_role = jstr(req, "player_role", "admin");
         if (c.title.empty()) {
             for (size_t i = 0; i < c.members.size(); ++i) {
-                if (i) c.title += ", ";
+                if (i) c.title += "、";
                 std::string n = slug_to_name(c.members[i]);
                 c.title += n.empty() ? c.members[i] : n;
             }
-            if (c.title.empty()) c.title = "Group chat";
+            if (c.title.empty()) c.title = "群聊";
         }
-        std::cout << "[v1] Created group chat " << c.id << " members=" << c.members.size() << std::endl;
+        std::cout << "[v1] 新建群聊 " << c.id << " members=" << c.members.size() << std::endl;
     }
     else {
         c.character_id = normalize_character(jstr(req, "character_id",
@@ -1625,7 +1636,7 @@ void handle_conversations_create(SOCKET s, const std::string& body) {
             std::string n = slug_to_name(c.character_id);
             c.title = n.empty() ? c.character_id : n;
         }
-        std::cout << "[v1] Created single chat " << c.id << " character=" << c.character_id << std::endl;
+        std::cout << "[v1] 新建单聊 " << c.id << " character=" << c.character_id << std::endl;
     }
 
     json out;
@@ -1652,7 +1663,7 @@ void handle_conversation_get(SOCKET s, const std::string& conv_id) {
         }
     }
     if (!found) {
-        send_error(s, 404, "no_conversation", "Conversation not found");
+        send_error(s, 404, "no_conversation", "会话不存在");
         return;
     }
     send_json(s, 200, out);
@@ -1709,13 +1720,13 @@ void handle_messages_get(SOCKET s, const std::string& conv_id, const PathInfo& p
         }
     }
     if (!found) {
-        send_error(s, 404, "no_conversation", "Conversation not found");
+        send_error(s, 404, "no_conversation", "会话不存在");
         return;
     }
     send_json(s, 200, out);
 }
 
-// Copy a conversation snapshot while holding the lock, for time-consuming LLM calls
+// 从锁里复制一份会话快照，供耗时的 LLM 调用使用
 bool snapshot_conversation(const std::string& conv_id, V1Conv& out) {
     std::lock_guard<std::mutex> lk(g_mu);
     ensure_loaded_locked();
@@ -1725,9 +1736,9 @@ bool snapshot_conversation(const std::string& conv_id, V1Conv& out) {
     return true;
 }
 
-// Do the idempotency check and store the user message under the same lock to avoid concurrent duplicate writes.
-// With regenerate=true a duplicate hit does not return duplicate; the old assistant replies are deleted and regenerated.
-// Returns 0=ok to continue (user_seq is valid), 1=duplicate message, 2=conversation not found.
+// 在同一个锁内完成“幂等检查 + 存入用户消息”，避免并发重复写入。
+// regenerate=true 时命中重复不返回 duplicate，而是删掉旧 assistant 回复后重新生成。
+// 返回 0=可以继续生成（user_seq 有效），1=重复消息，2=会话不存在。
 int add_user_message_dedup(const std::string& conv_id, const std::string& text,
     const std::string& speaker, const std::string& client_msg_id,
     bool regenerate, int& user_seq, bool& has_reply, std::string& duplicate_reply) {
@@ -1740,7 +1751,7 @@ int add_user_message_dedup(const std::string& conv_id, const std::string& text,
     if (!c) return 2;
     if (find_duplicate_locked(*c, client_msg_id, user_seq, has_reply, duplicate_reply)) {
         if (!regenerate) return 1;
-        // Regenerate: overwrite the assistant replies after this user message
+        // 重新生成：覆盖该用户消息之后的 assistant 回复
         c->messages.erase(std::remove_if(c->messages.begin(), c->messages.end(),
             [&](const V1Msg& m) { return m.seq > user_seq && m.side == "assistant"; }),
             c->messages.end());
@@ -1767,11 +1778,11 @@ int store_assistant_message(const std::string& conv_id, const std::string& text,
     return seq;
 }
 
-// ---------- Non-streaming send message ----------
+// ---------- 非流式发消息 ----------
 void handle_messages_post(SOCKET s, const std::string& conv_id, const std::string& body) {
     json req;
     if (!parse_body(body, req)) {
-        send_error(s, 400, "bad_request", "Request body is not valid JSON");
+        send_error(s, 400, "bad_request", "请求体不是合法 JSON");
         return;
     }
     const std::string cid = jstr(req, "client_msg_id");
@@ -1784,18 +1795,18 @@ void handle_messages_post(SOCKET s, const std::string& conv_id, const std::strin
 
     V1Conv conv;
     if (!snapshot_conversation(conv_id, conv)) {
-        send_error(s, 404, "no_conversation", "Conversation not found");
+        send_error(s, 404, "no_conversation", "会话不存在");
         return;
     }
 
-    // Idempotency: reuse the existing reply for the same client_msg_id
+    // 幂等：相同 client_msg_id 直接复用已有回复
     int user_seq = 0;
     bool has_reply = false;
     std::string duplicate_reply;
     int add_ret = add_user_message_dedup(conv_id, text, speaker, cid, regenerate,
         user_seq, has_reply, duplicate_reply);
     if (add_ret == 2) {
-        send_error(s, 404, "no_conversation", "Conversation not found");
+        send_error(s, 404, "no_conversation", "会话不存在");
         return;
     }
     if (add_ret == 1) {
@@ -1822,9 +1833,9 @@ void handle_messages_post(SOCKET s, const std::string& conv_id, const std::strin
         return;
     }
 
-    // Take a fresh snapshot: the history must contain the user message just written (old replies were removed on regenerate)
+    // 重新取快照：历史里必须包含刚写入的用户消息（regenerate 时旧回复已被移除）
     if (!snapshot_conversation(conv_id, conv)) {
-        send_error(s, 404, "no_conversation", "Conversation not found");
+        send_error(s, 404, "no_conversation", "会话不存在");
         return;
     }
 
@@ -1863,7 +1874,7 @@ void handle_messages_post(SOCKET s, const std::string& conv_id, const std::strin
         return;
     }
     if (reply.empty()) {
-        // Upstream returned empty content: 200 + empty reply; the frontend shows "reply is empty" and allows regenerating
+        // 上游返回空内容：200 + 空 reply，前端会提示"回复内容为空"并允许重新生成
         json out;
         out["reply"] = "";
         out["usage"] = json::object();
@@ -1886,7 +1897,7 @@ void handle_messages_post(SOCKET s, const std::string& conv_id, const std::strin
     send_json(s, 200, out);
 }
 
-// ---------- SSE streaming send message ----------
+// ---------- SSE 流式发消息 ----------
 void stream_one_member(SOCKET s, const Config& cfg, const std::string& conv_id,
     const std::string& slug, const GenOptions& opt, bool need_separator, int& last_seq) {
     V1Conv snap;
@@ -1905,14 +1916,14 @@ void stream_one_member(SOCKET s, const Config& cfg, const std::string& conv_id,
     };
     std::string reply = run_llm(cfg, snap, character_prompt(base, slug, snap.mode == "group"),
         opt, on_delta, err);
-    if (err == "client disconnected") {
+    if (err == "客户端断开") {
         throw std::runtime_error("client disconnected");
     }
     if (!err.empty()) {
         sse_event(s, "error", json{ {"code","llm_error"}, {"message", err} });
         throw std::runtime_error("llm error");
     }
-    if (reply.empty()) return;   // empty reply: do not store it; the frontend shows the "reply is empty" notice
+    if (reply.empty()) return;   // 空回复：不落库，交给前端"回复内容为空"提示
     std::string speaker_name;
     if (snap.mode == "group") {
         speaker_name = slug_to_name(slug);
@@ -1924,7 +1935,7 @@ void stream_one_member(SOCKET s, const Config& cfg, const std::string& conv_id,
 void handle_messages_stream(SOCKET s, const std::string& conv_id, const std::string& body) {
     json req;
     if (!parse_body(body, req)) {
-        send_error(s, 400, "bad_request", "Request body is not valid JSON");
+        send_error(s, 400, "bad_request", "请求体不是合法 JSON");
         return;
     }
     const std::string cid = jstr(req, "client_msg_id");
@@ -1936,7 +1947,7 @@ void handle_messages_stream(SOCKET s, const std::string& conv_id, const std::str
 
     V1Conv conv;
     if (!snapshot_conversation(conv_id, conv)) {
-        send_error(s, 404, "no_conversation", "Conversation not found");
+        send_error(s, 404, "no_conversation", "会话不存在");
         return;
     }
 
@@ -1949,21 +1960,21 @@ void handle_messages_stream(SOCKET s, const std::string& conv_id, const std::str
         return;
     }
 
-    // Idempotency + write the user message; a duplicate submit returns 409 with the user message seq in details.seq
+    // 幂等 + 写入用户消息；重复提交返回 409，并在 details.seq 里给出用户消息 seq
     int user_seq = 0;
     bool has_reply = false;
     std::string duplicate_reply;
     int add_ret = add_user_message_dedup(conv_id, text, speaker, cid, regenerate,
         user_seq, has_reply, duplicate_reply);
     if (add_ret == 2) {
-        send_error(s, 404, "no_conversation", "Conversation not found");
+        send_error(s, 404, "no_conversation", "会话不存在");
         return;
     }
     if (add_ret == 1) {
         json details;
         details["seq"] = user_seq;
         if (has_reply) details["reply"] = duplicate_reply;
-        send_error(s, 409, "duplicate", "This message has already been submitted", details);
+        send_error(s, 409, "duplicate", "这条消息已提交过", details);
         return;
     }
 
@@ -1974,7 +1985,7 @@ void handle_messages_stream(SOCKET s, const std::string& conv_id, const std::str
     int last_seq = user_seq;
     try {
         if (!generate) {
-            // store the message only, generate nothing (e.g. writing a group-chat topic)
+            // 只存消息、不生成（群聊话题写入等场景）
             sse_event(s, "done", json{ {"reply_seq", last_seq} });
             return;
         }
@@ -1990,7 +2001,7 @@ void handle_messages_stream(SOCKET s, const std::string& conv_id, const std::str
         else {
             V1Conv snap;
             if (!snapshot_conversation(conv_id, snap)) {
-                sse_event(s, "error", json{ {"code","no_conversation"}, {"message","Conversation not found"} });
+                sse_event(s, "error", json{ {"code","no_conversation"}, {"message","会话不存在"} });
                 return;
             }
             auto on_delta = [&](const std::string& piece) {
@@ -2002,7 +2013,7 @@ void handle_messages_stream(SOCKET s, const std::string& conv_id, const std::str
             std::string err;
             std::string reply = run_llm(cfg, snap, character_prompt(get_exe_dir(),
                 snap.character_id, false), opt, on_delta, err);
-            if (err == "client disconnected") return;
+            if (err == "客户端断开") return;
             if (!err.empty()) {
                 sse_event(s, "error", json{ {"code","llm_error"}, {"message", err} });
                 return;
@@ -2013,21 +2024,21 @@ void handle_messages_stream(SOCKET s, const std::string& conv_id, const std::str
     }
     catch (const std::exception& e) {
         if (std::string(e.what()) != "client disconnected") {
-            std::cout << "[v1] Streaming interrupted: " << e.what() << std::endl;
+            std::cout << "[v1] 流式处理中断: " << e.what() << std::endl;
         }
     }
 }
 
-// ---------- Continue generation ----------
+// ---------- 继续生成 ----------
 void handle_continue(SOCKET s, const std::string& conv_id, const std::string& body) {
     json req;
     if (!parse_body(body, req)) {
-        send_error(s, 400, "bad_request", "Request body is not valid JSON");
+        send_error(s, 400, "bad_request", "请求体不是合法 JSON");
         return;
     }
     V1Conv conv;
     if (!snapshot_conversation(conv_id, conv)) {
-        send_error(s, 404, "no_conversation", "Conversation not found");
+        send_error(s, 404, "no_conversation", "会话不存在");
         return;
     }
     Config cfg;
@@ -2062,7 +2073,7 @@ void handle_continue(SOCKET s, const std::string& conv_id, const std::string& bo
     send_json(s, 200, out);
 }
 
-// ---------- Next group-chat turn (frontend /next protocol) ----------
+// ---------- 群聊下一段发言（前端 /next 协议） ----------
 void send_next_end(SOCKET s, const std::string& host_mode) {
     json out;
     out["reply"] = "";
@@ -2070,14 +2081,14 @@ void send_next_end(SOCKET s, const std::string& host_mode) {
     out["done"] = true;
     out["stop_reason"] = "END";
     out["usage"] = json::object();
-    out["host_mode"] = host_mode;   // debug field, ignored by the frontend
+    out["host_mode"] = host_mode;   // 调试字段，前端忽略
     send_json(s, 200, out);
 }
 
 void handle_next(SOCKET s, const std::string& conv_id, const std::string& body) {
     json req;
     if (!parse_body(body, req)) {
-        send_error(s, 400, "bad_request", "Request body is not valid JSON");
+        send_error(s, 400, "bad_request", "请求体不是合法 JSON");
         return;
     }
     const std::string speaker_hint = jstr(req, "speaker");
@@ -2086,7 +2097,7 @@ void handle_next(SOCKET s, const std::string& conv_id, const std::string& body) 
 
     V1Conv conv;
     if (!snapshot_conversation(conv_id, conv)) {
-        send_error(s, 404, "no_conversation", "Conversation not found");
+        send_error(s, 404, "no_conversation", "会话不存在");
         return;
     }
 
@@ -2102,7 +2113,7 @@ void handle_next(SOCKET s, const std::string& conv_id, const std::string& body) 
         return;
     }
 
-    // resolve a name/slug from the request to a candidate slug
+    // 把请求里的名字/slug 解析成候选 slug
     auto find_cand = [&](const std::string& raw) -> std::string {
         const std::string t = trim_ws(raw);
         if (t.empty()) return "";
@@ -2115,11 +2126,11 @@ void handle_next(SOCKET s, const std::string& conv_id, const std::string& body) 
         return "";
     };
 
-    // ---- token-saving fallback chain: assign → mentions → single candidate, none of which calls the host ----
+    // ---- 省 token 的多层回退：assign → mentions → 单候选，均不调主持人 ----
     std::string chosen;
     std::string host_mode;
     std::string v = find_cand(assign_hint);
-    if (v.empty()) v = find_cand(speaker_hint);   // in assign mode the frontend passes speaker as a slug
+    if (v.empty()) v = find_cand(speaker_hint);   // assign 模式前端把 speaker 传成 slug
     if (!v.empty()) {
         chosen = v;
         host_mode = "assign";
@@ -2141,7 +2152,7 @@ void handle_next(SOCKET s, const std::string& conv_id, const std::string& body) 
         return;
     }
 
-    // ---- host decision (only for smart / weighted / unspecified modes; round keeps sequential rotation) ----
+    // ---- 主持人判定（仅 smart / weighted / 未指定模式；round 保持顺序轮转） ----
     if (chosen.empty()) {
         const long long turn = current_turn_seq(conv);
         const bool use_host = (conv.speak_mode == "smart" || conv.speak_mode == "weighted"
@@ -2163,8 +2174,8 @@ void handle_next(SOCKET s, const std::string& conv_id, const std::string& body) 
                     return;
                 }
                 else {
-                    std::cout << "[v1] Host decision failed, falling back to rotation: " << host_err << std::endl;
-                    host_mark_failed(conv.id, turn);   // subsequent /next calls this round rotate directly
+                    std::cout << "[v1] 主持人判定失败，回退轮转: " << host_err << std::endl;
+                    host_mark_failed(conv.id, turn);   // 本轮后续 /next 直接轮转
                     chosen = rotate_speaker(conv, cands);
                     host_mode = "rotate_fallback";
                 }
@@ -2180,7 +2191,7 @@ void handle_next(SOCKET s, const std::string& conv_id, const std::string& body) 
         }
     }
 
-    // ---- generate this character's reply ----
+    // ---- 生成该角色回复 ----
     std::string speaker_name = slug_to_name(chosen);
     if (speaker_name.empty()) speaker_name = chosen;
     const GenOptions opt = options_from_request(req, true);
@@ -2217,7 +2228,7 @@ void handle_next(SOCKET s, const std::string& conv_id, const std::string& body) 
 }
 
 void handle_suggestions(SOCKET s) {
-    // the local build has no suggested questions: return an empty list so the frontend hides the buttons
+    // 本地版不做推荐问题：返回空列表，前端会隐藏按钮
     send_json(s, 200, json{ {"suggestions", json::array()} });
 }
 
@@ -2235,12 +2246,12 @@ void handle_owner_data(SOCKET s) {
     send_json(s, 200, out);
 }
 
-// ---------- /v1/imports real import (multipart) ----------
+// ---------- /v1/imports 真实导入（multipart） ----------
 void handle_imports_post(SOCKET s, const std::map<std::string, std::string>& headers,
     const std::string& body) {
     const std::string ct = header_value(headers, "content-type");
     if (lower_ascii(ct).find("multipart/form-data") == std::string::npos) {
-        send_error(s, 400, "bad_request", "imports requires multipart/form-data");
+        send_error(s, 400, "bad_request", "imports 需要 multipart/form-data");
         return;
     }
     const std::vector<MultipartPart> parts = parse_multipart(ct, body);
@@ -2252,7 +2263,7 @@ void handle_imports_post(SOCKET s, const std::map<std::string, std::string>& hea
         }
     }
     if (file_content.empty()) {
-        send_error(s, 400, "bad_import", "the multipart body is missing the file field");
+        send_error(s, 400, "bad_import", "multipart 里缺少 file 字段");
         return;
     }
 
@@ -2261,7 +2272,7 @@ void handle_imports_post(SOCKET s, const std::map<std::string, std::string>& hea
         pkg = json::parse(file_content);
     }
     catch (...) {
-        send_error(s, 400, "bad_import", "the imported file is not valid JSON");
+        send_error(s, 400, "bad_import", "导入文件不是合法 JSON");
         return;
     }
 
@@ -2275,7 +2286,7 @@ void handle_imports_post(SOCKET s, const std::map<std::string, std::string>& hea
     }
 
     size_t imported_convs = 0;
-    size_t matched_convs = 0;   // matched existing conversations (re-import / empty messages)
+    size_t matched_convs = 0;   // 命中的既有会话（重复导入 / 空消息）
     size_t imported_msgs = 0;
     bool truncated = false;
     {
@@ -2286,7 +2297,7 @@ void handle_imports_post(SOCKET s, const std::map<std::string, std::string>& hea
         const size_t conv_budget = std::min(imported.size(), kMaxImportConversations);
         if (imported.size() > conv_budget) truncated = true;
 
-        // find an existing conversation by identity (group: same member set; single: same character slug)
+        // 按身份找已有会话（群：成员集合一致；单聊：角色 slug 一致）
         auto find_target = [&](const ImportedConv& ic) -> V1Conv* {
             if (ic.kind == "group") {
                 std::set<std::string> want(ic.member_slugs.begin(), ic.member_slugs.end());
@@ -2315,11 +2326,11 @@ void handle_imports_post(SOCKET s, const std::map<std::string, std::string>& hea
             const std::string key = import_key_for(ic);
             V1Conv* target = find_target(ic);
 
-            // Already imported: report "already exists" instead of 0.
-            // The frontend treats conversations==0 as a seeding failure and recreates the conversation, so group chats get created over and over.
+            // 已经导入过：返回"已存在"而不是 0。
+            // 前端把 conversations==0 视为播种失败，会重新建会话，导致群聊被反复创建。
             if (g_import_keys.count(key)) { matched_convs++; continue; }
 
-            // conversation without messages: count it as matched if a same-identity conversation already exists, to stop the frontend from retrying
+            // 没有消息的会话：后端已有同身份会话就算命中，避免前端反复重试
             if (ic.messages.empty()) {
                 if (target) matched_convs++;
                 continue;
@@ -2334,7 +2345,7 @@ void handle_imports_post(SOCKET s, const std::map<std::string, std::string>& hea
                 if (ic.kind == "group") {
                     nc.members = ic.member_slugs;
                     nc.member_names = ic.member_names;
-                    nc.title = ic.name.empty() ? "Group chat" : ic.name;
+                    nc.title = ic.name.empty() ? "群聊" : ic.name;
                     nc.speak_mode = "weighted";
                     nc.player_role = "admin";
                 }
@@ -2361,13 +2372,13 @@ void handle_imports_post(SOCKET s, const std::map<std::string, std::string>& hea
                 imported_msgs++;
             }
             if (added == 0) {
-                if (created_now) g_convs.pop_back();   // do not persist an empty conversation
+                if (created_now) g_convs.pop_back();   // 空会话不落库
                 continue;
             }
             g_import_keys.insert(key);
             imported_convs++;
 
-            // after a group chat is seeded, remove empty shells with the same members (the frontend creates a temporary group before seeding)
+            // 群聊播种成功后，清掉同成员的空壳群（前端播种前会先建一个临时群）
             if (target->mode == "group" && !target->members.empty()) {
                 const std::string keep_id = target->id;
                 const size_t keep_n = target->members.size();
@@ -2390,13 +2401,13 @@ void handle_imports_post(SOCKET s, const std::map<std::string, std::string>& hea
         save_import_keys_locked();
     }
 
-    std::cout << "[v1] imports done: new conversations " << imported_convs
-        << " / matched existing " << matched_convs
-        << " / messages " << imported_msgs << (truncated ? " (truncated)" : "") << std::endl;
+    std::cout << "[v1] imports 完成: 新建会话 " << imported_convs
+        << " / 命中已有 " << matched_convs
+        << " / 消息 " << imported_msgs << (truncated ? "（已截断）" : "") << std::endl;
     json out;
     out["ok"] = true;
-    // conversations is "the number of conversations involved this time" (new + already existing).
-    // the frontend treats anything >0 as a successful seed; returning 0 makes it think seeding failed and rebuild conversations repeatedly.
+    // conversations 是"本次涉及的会话数"（新建 + 已存在）。
+    // 前端只要 >0 就认为播种成功；返回 0 会让它以为失败并反复重建会话。
     out["conversations"] = (int)(imported_convs + matched_convs);
     out["imported"] = (int)imported_convs;
     out["matched"] = (int)matched_convs;
@@ -2426,7 +2437,7 @@ void handle_memories_settings_put(SOCKET s, const std::string& body) {
     send_json(s, 200, json{ {"mode", mode == "off" ? "off" : "on"} });
 }
 
-// ===================== Route dispatch =====================
+// ===================== 路由分发 =====================
 bool v1_dispatch(SOCKET s, const std::string& method, const PathInfo& pi,
     const std::map<std::string, std::string>& headers, const std::string& body) {
     const auto& seg = pi.segs;
@@ -2463,7 +2474,7 @@ bool v1_dispatch(SOCKET s, const std::string& method, const PathInfo& pi,
             return true;
         }
         if (method == "POST" && (sub == "login" || sub == "register" || sub == "password")) {
-            send_error(s, 501, "account_not_supported", "The local build does not support accounts; just use guest mode");
+            send_error(s, 501, "account_not_supported", "本地版不支持账号系统，直接使用访客模式即可");
             return true;
         }
     }
@@ -2496,16 +2507,10 @@ bool v1_dispatch(SOCKET s, const std::string& method, const PathInfo& pi,
         caps["memories"] = false;
         caps["groups"] = true;
         caps["streaming"] = true;
-        caps["i18n"] = true;
         json out;
         out["api"] = "v1";
-        out["product"] = "BakerChat Local (English)";
-        out["version"] = "1.1.4";
-        // i18n hook: a future frontend build can read the active locale here and
-        // load its own translation table; the backend always speaks English.
-        out["locale"] = "en";
-        out["default_locale"] = "en";
-        out["supported_locales"] = json::array({ "en" });
+        out["product"] = "BakerChat Local";
+        out["version"] = "1.0.0";
         out["capabilities"] = std::move(caps);
         send_json(s, 200, out);
         return true;
@@ -2516,7 +2521,7 @@ bool v1_dispatch(SOCKET s, const std::string& method, const PathInfo& pi,
         if (n >= 3 && seg[2] == "settings") {
             if (method == "GET") handle_memories_settings_get(s);
             else if (method == "PUT") handle_memories_settings_put(s, body);
-            else send_error(s, 405, "method_not_allowed", "Method not allowed");
+            else send_error(s, 405, "method_not_allowed", "不支持的方法");
             return true;
         }
         if (method == "GET") {
@@ -2571,13 +2576,13 @@ bool v1_dispatch(SOCKET s, const std::string& method, const PathInfo& pi,
         }
     }
 
-    // /v1/suggestions: global suggestions (compatible with legacy calls)
+    // /v1/suggestions：全局推荐（兼容旧调用）
     if (n == 2 && seg[1] == "suggestions" && method == "POST") {
         handle_suggestions(s);
         return true;
     }
 
-    // /v1/imports: parse baker-history.json from the multipart body and merge it into local conversations
+    // /v1/imports：解析 multipart 里的 baker-history.json，合并进本地会话
     if (n == 2 && seg[1] == "imports") {
         if (method == "POST") {
             handle_imports_post(s, headers, body);
@@ -2586,38 +2591,38 @@ bool v1_dispatch(SOCKET s, const std::string& method, const PathInfo& pi,
             send_json(s, 200, json{ {"items", json::array()} });
         }
         else {
-            send_error(s, 405, "method_not_allowed", "Method not allowed");
+            send_error(s, 405, "method_not_allowed", "不支持的方法");
         }
         return true;
     }
 
-    // /v1/uploads*: the local build does not support claim codes
+    // /v1/uploads*：取件码功能本地版不支持
     if (n == 2 && seg[1] == "uploads" && method == "POST") {
-        send_error(s, 501, "not_implemented", "Cloud claim codes are not supported in the local build");
+        send_error(s, 501, "not_implemented", "本地版不支持云端取件码");
         return true;
     }
     if (n == 3 && seg[1] == "uploads" && method == "GET") {
-        send_error(s, 404, "bad_claim_code", "The claim code is invalid or expired");
+        send_error(s, 404, "bad_claim_code", "取件码无效或已过期");
         return true;
     }
     if (n == 3 && seg[1] == "uploads" && seg[2] == "claim" && method == "POST") {
-        send_error(s, 501, "not_implemented", "Cloud claim codes are not supported in the local build");
+        send_error(s, 501, "not_implemented", "本地版不支持云端取件码");
         return true;
     }
 
-    // /v1/data/clear: the local build clears no server data; return success directly
+    // /v1/data/clear：本地版不清理服务端数据，直接返回成功
     if (n == 3 && seg[1] == "data" && seg[2] == "clear" && method == "POST") {
         send_json(s, 200, json{ {"ok", true} });
         return true;
     }
 
-    // /v1/attachments: no real image storage locally; return a placeholder id
+    // /v1/attachments：本地不做真实图片存储，返回一个占位 id
     if (n == 2 && seg[1] == "attachments" && method == "POST") {
         send_json(s, 200, json{ {"id", gen_id("att")}, {"url", ""} });
         return true;
     }
 
-    // /v1/images* (not in the SPEC; kept as a lenient empty implementation)
+    // /v1/images*（SPEC 中无此接口，保留为宽容空实现）
     if (n >= 2 && seg[1] == "images") {
         if (method == "GET") {
             send_json(s, 200, json{ {"items", json::array()} });
@@ -2628,14 +2633,14 @@ bool v1_dispatch(SOCKET s, const std::string& method, const PathInfo& pi,
         return true;
     }
 
-    // unknown /v1 route
-    send_error(s, 404, "not_found", "Endpoint not found: " + pi.path);
+    // 未知 /v1 路由
+    send_error(s, 404, "not_found", "接口不存在: " + pi.path);
     return true;
 }
 
 } // namespace
 
-// ===================== Public entry point =====================
+// ===================== 对外入口 =====================
 bool v1_handle(unsigned long long socket_fd, const std::string& method,
     const std::string& raw_path, const std::map<std::string, std::string>& headers,
     const std::string& body) {
@@ -2647,13 +2652,13 @@ bool v1_handle(unsigned long long socket_fd, const std::string& method,
         return v1_dispatch(s, method, pi, headers, body);
     }
     catch (const std::exception& e) {
-        std::cout << "[v1] ❌ Exception while handling: " << e.what() << std::endl;
+        std::cout << "[v1] ❌ 处理异常: " << e.what() << std::endl;
         send_error(s, 500, "internal_error", e.what());
         return true;
     }
     catch (...) {
-        std::cout << "[v1] ❌ Unknown exception" << std::endl;
-        send_error(s, 500, "internal_error", "Internal server error");
+        std::cout << "[v1] ❌ 未知异常" << std::endl;
+        send_error(s, 500, "internal_error", "服务器内部错误");
         return true;
     }
 }

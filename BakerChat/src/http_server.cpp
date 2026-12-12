@@ -4,7 +4,6 @@
 #include "agnes.h"
 #include "models.h"
 #include "v1_api.h"
-#include "setup_page.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iostream>
@@ -18,7 +17,7 @@ static void log_http(const std::string& s) {
     std::cout << "[HTTP] " << s << std::endl;
 }
 
-// ===================== URL decoding =====================
+// ===================== URL 解码 =====================
 static std::string url_decode(const std::string& in) {
     std::string out;
     out.reserve(in.size());
@@ -44,7 +43,7 @@ static std::string url_decode(const std::string& in) {
     return out;
 }
 
-// ===================== JSON helpers =====================
+// ===================== JSON 工具 =====================
 static std::string json_escape(const std::string& s) {
     std::string out;
     for (char c : s) {
@@ -66,7 +65,7 @@ static std::string json_escape(const std::string& s) {
     return out;
 }
 
-// Extract a string field from a flat JSON object.
+// 从 JSON 里抠字符串字段
 static std::string json_get_str(const std::string& j, const std::string& key) {
     std::string pat = "\"" + key + "\":\"";
     auto p = j.find(pat);
@@ -94,10 +93,9 @@ static std::string json_get_str(const std::string& j, const std::string& key) {
     return out;
 }
 
-// Serialize every provider's model catalog for the setup page.
+// 把各厂商的模型清单序列化成 JSON，供 /setup 页面填充模型建议
 static std::string build_models_json() {
     static const char* providers[] = {
-        "openai", "anthropic", "gemini", "xai", "mistral", "groq", "openrouter",
         "agnes", "deepseek", "kimi", "siliconflow", "dashscope", "custom"
     };
     std::ostringstream o;
@@ -118,7 +116,7 @@ static std::string build_models_json() {
     return o.str();
 }
 
-// ===================== constructor =====================
+// ===================== 构造器 =====================
 HttpServer::HttpServer(int port, const std::string& web_root)
     : port_(port), web_root_(web_root) {
 }
@@ -128,13 +126,13 @@ HttpServer::~HttpServer() { stop(); }
 bool HttpServer::start() {
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
-        log_http("WSAStartup failed");
+        log_http("WSAStartup 失败");
         return false;
     }
 
     SOCKET fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd == INVALID_SOCKET) {
-        log_http("socket() failed");
+        log_http("socket() 失败");
         return false;
     }
     listen_fd_ = (unsigned long long)fd;
@@ -148,13 +146,13 @@ bool HttpServer::start() {
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
     if (bind(fd, (sockaddr*)&addr, sizeof(addr)) == SOCKET_ERROR) {
-        log_http("bind failed: port " + std::to_string(port_) + " may already be in use");
+        log_http("bind 失败：端口 " + std::to_string(port_) + " 可能被占用");
         closesocket(fd);
         listen_fd_ = ~0ull;
         return false;
     }
     if (listen(fd, SOMAXCONN) == SOCKET_ERROR) {
-        log_http("listen failed");
+        log_http("listen 失败");
         closesocket(fd);
         listen_fd_ = ~0ull;
         return false;
@@ -162,8 +160,7 @@ bool HttpServer::start() {
 
     running_ = true;
     std::thread([this]() { accept_loop(); }).detach();
-    log_http("Listening on http://127.0.0.1:" + std::to_string(port_)
-        + "  (web root: " + web_root_ + ")");
+    log_http("已启动 http://127.0.0.1:" + std::to_string(port_) + "  (根目录: " + web_root_ + ")");
     return true;
 }
 
@@ -188,7 +185,7 @@ void HttpServer::accept_loop() {
     }
 }
 
-// ===================== HTTP line reader =====================
+// ===================== HTTP 读行 =====================
 static std::string read_line(SOCKET s) {
     std::string line;
     char c;
@@ -201,11 +198,250 @@ static std::string read_line(SOCKET s) {
     return line;
 }
 
-// ===================== request handling =====================
+// ===================== /setup 页面 HTML =====================
+static const char* SETUP_HTML = R"HTML(<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>BakerChat 首次配置</title>
+<style>
+  *{box-sizing:border-box}
+  body{background:#141413;color:#e8e8e8;font-family:"HarmonyOS Sans SC",system-ui,-apple-system,sans-serif;
+       display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;padding:24px}
+  .box{background:#1c1c1e;padding:40px;border-radius:14px;width:480px;max-width:100%;
+       box-shadow:0 8px 40px rgba(0,0,0,.5);border:1px solid #2a2a2c}
+  h1{font-size:22px;margin:0 0 8px;color:#f7ff48;letter-spacing:.5px}
+  .sub{font-size:13px;color:#888;margin-bottom:28px}
+  label{display:block;margin:18px 0 8px;font-size:13px;color:#aaa;letter-spacing:.3px}
+  input,select{width:100%;padding:11px 14px;
+    background:#0d0d0e;border:1px solid #333;border-radius:8px;color:#eee;font-size:14px;
+    font-family:inherit;transition:border-color .15s}
+  input:focus,select:focus{outline:none;border-color:#f7ff48}
+  button{margin-top:24px;width:100%;padding:13px;background:#f7ff48;border:none;
+    border-radius:8px;font-size:15px;font-weight:600;cursor:pointer;color:#111;font-family:inherit;
+    transition:background .15s}
+  button:hover:not(:disabled){background:#e6ee3c}
+  button:disabled{background:#444;cursor:wait;color:#888}
+  #msg{margin-top:14px;font-size:13px;min-height:22px;line-height:1.5}
+  .ok{color:#4ade80} .err{color:#f87171} .info{color:#fbbf24}
+  .hint{margin-top:20px;font-size:12px;color:#666;line-height:1.7;
+        padding-top:16px;border-top:1px solid #2a2a2c}
+  .hint a{color:#f7ff48;text-decoration:none}
+  .hint a:hover{text-decoration:underline}
+  .field-hint{margin-top:6px;font-size:12px;color:#777;line-height:1.5}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>//BAKER/</h1>
+  <div class="sub">首次使用配置 · 本地加密存储</div>
+
+  <label>服务商</label>
+  <select id="provider" onchange="onProviderChange()">
+    <option value="agnes">Agnes（默认）</option>
+    <option value="deepseek">DeepSeek</option>
+    <option value="kimi">Kimi (Moonshot)</option>
+    <option value="siliconflow">硅基流动</option>
+    <option value="dashscope">通义千问（DashScope）</option>
+    <option value="custom">自定义（OpenAI 兼容）</option>
+  </select>
+
+  <label id="regionLabel">服务区</label>
+  <select id="region">
+    <option value="cn">.cn 国区（api.agnes-ai.cn）</option>
+    <option value="com">.com 国际区（api.agnes-ai.com）</option>
+  </select>
+
+  <label id="baseUrlLabel" class="hidden">Base URL</label>
+  <input id="base_url" type="text" class="hidden"
+         placeholder="https://api.example.com/v1" autocomplete="off" spellcheck="false">
+
+  <label>API 密钥</label>
+  <input id="key" type="password" placeholder="sk-...（已保存过可留空，沿用原 Key）" autocomplete="off" spellcheck="false">
+
+  <label>模型</label>
+  <input id="model" type="text" list="modelList" placeholder="模型 ID"
+         autocomplete="off" spellcheck="false">
+  <datalist id="modelList"></datalist>
+
+  <label>主持人模型（可选）</label>
+  <input id="host_model" type="text" placeholder="留空则自动使用服务商最便宜的模型"
+         autocomplete="off" spellcheck="false">
+  <div class="field-hint">群聊选人用这个模型，留空则用服务商最便宜档，可显著省 token。</div>
+
+  <button id="btn" onclick="save()">验证并保存</button>
+  <div id="msg"></div>
+
+  <div class="hint">
+    密钥将加密保存在 <code>config/settings.dat</code>，不会上传到任何服务器。<br>
+    <span id="hintText">获取密钥：<a href="https://api.agnes-ai.cn/" target="_blank">api.agnes-ai.cn</a></span>
+  </div>
+</div>
+<script>
+// 每个服务商的提示文案
+const HINTS = {
+  agnes:       '获取密钥：<a href="https://api.agnes-ai.cn/" target="_blank">api.agnes-ai.cn</a>',
+  deepseek:    '获取密钥：<a href="https://platform.deepseek.com/" target="_blank">platform.deepseek.com</a>',
+  kimi:        '获取密钥：<a href="https://platform.kimi.com/" target="_blank">platform.kimi.com</a>',
+  siliconflow: '获取密钥：<a href="https://cloud.siliconflow.cn/" target="_blank">cloud.siliconflow.cn</a>',
+  dashscope:   '获取密钥：<a href="https://bailian.console.aliyun.com/" target="_blank">阿里云百炼控制台</a>',
+  custom:      '任意兼容 OpenAI Chat Completions 的端点，Base URL 填到 <code>/v1</code> 这一层。'
+};
+
+// 模型清单由后端 /setup/models 提供，与调用侧共用同一份数据
+let CATALOG = {};
+
+function catalogOf(p) {
+  return CATALOG[p] || { default: '', models: [] };
+}
+
+function onProviderChange() {
+  const p = document.getElementById('provider').value;
+  const isAgnes = (p === 'agnes');
+  const isCustom = (p === 'custom');
+
+  // 服务区只对 Agnes 有效
+  document.getElementById('regionLabel').classList.toggle('hidden', !isAgnes);
+  document.getElementById('region').classList.toggle('hidden', !isAgnes);
+
+  // Base URL 只对自定义模式显示
+  document.getElementById('baseUrlLabel').classList.toggle('hidden', !isCustom);
+  document.getElementById('base_url').classList.toggle('hidden', !isCustom);
+
+  // 用该厂商支持的模型填充建议列表，并给出默认模型
+  const info = catalogOf(p);
+  const list = document.getElementById('modelList');
+  list.innerHTML = '';
+  (info.models || []).forEach(m => {
+    const o = document.createElement('option');
+    o.value = m;
+    list.appendChild(o);
+  });
+
+  const input = document.getElementById('model');
+  input.value = info.default || '';
+  input.placeholder = isCustom ? '填写厂商支持的模型 ID' : '模型 ID';
+
+  // 提示文案
+  document.getElementById('hintText').innerHTML = HINTS[p] || '';
+}
+
+async function loadCatalog() {
+  try {
+    const r = await fetch('/setup/models', { cache: 'no-store' });
+    if (r.ok) CATALOG = await r.json();
+  } catch (e) {
+    console.warn('[Setup] 模型列表加载失败，可手动填写模型 ID', e);
+  }
+  onProviderChange();
+}
+
+async function save() {
+  const key = document.getElementById('key').value.trim();
+  const provider = document.getElementById('provider').value;
+  const region = document.getElementById('region').value;
+  const base_url = document.getElementById('base_url').value.trim();
+  const model = document.getElementById('model').value.trim();
+  const host_model = document.getElementById('host_model').value.trim();
+  const msg = document.getElementById('msg');
+  const btn = document.getElementById('btn');
+
+  // 允许留空：后端会沿用已保存的 Key（改模型/服务商时不必重输）
+  if (provider === 'custom' && !base_url) {
+    msg.className = 'err'; msg.textContent = '❌ 自定义模式必须填写 Base URL'; return;
+  }
+  if (provider === 'custom' && !model) {
+    msg.className = 'err'; msg.textContent = '❌ 自定义模式必须填写模型 ID'; return;
+  }
+
+  btn.disabled = true;
+  btn.textContent = '正在验证…';
+  msg.className = 'info';
+  msg.textContent = '正在连接 ' + provider + ' 服务器…';
+
+  try {
+    const r = await fetch('/setup/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        api_key: key,
+        provider: provider,
+        base_url: base_url,
+        region: region,
+        model: model,
+        host_model: host_model
+      })
+    });
+    const j = await r.json();
+    if (j.ok) {
+      msg.className = 'ok';
+      msg.textContent = '✅ 保存成功，正在跳转…';
+      setTimeout(() => location.href = '/', 1000);
+    } else {
+      msg.className = 'err';
+      msg.textContent = '❌ ' + (j.error || '验证失败');
+      btn.disabled = false;
+      btn.textContent = '验证并保存';
+    }
+  } catch (e) {
+    msg.className = 'err';
+    msg.textContent = '❌ 网络错误: ' + e.message;
+    btn.disabled = false;
+    btn.textContent = '验证并保存';
+  }
+}
+
+// 已有配置时回填表单（不包含 API Key，密钥不回显）
+async function loadCurrentConfig() {
+  try {
+    const r = await fetch('/setup/config', { cache: 'no-store' });
+    if (!r.ok) return;
+    const c = await r.json();
+    const msg = document.getElementById('msg');
+    if (!c || !c.ok) {
+      // 明确区分"没配置"和"配置坏了"，避免用户以为 Key 没保存上而反复重填
+      const WHY = {
+        no_file: '尚未检测到配置文件，请填写后保存。',
+        empty_file: '配置文件存在但为空（上次写入可能被拦截），请重新填写保存。',
+        decrypt_failed: '配置文件损坏或无法解密，请重新填写保存（会覆盖旧文件）。',
+        no_key: '配置文件缺少 API Key，请补填后保存。'
+      };
+      if (msg) {
+        msg.className = 'info';
+        msg.textContent = 'ℹ️ ' + (WHY[c && c.status] || '尚未配置。');
+      }
+      return;
+    }
+    if (c.provider) document.getElementById('provider').value = c.provider;
+    if (c.region) document.getElementById('region').value = c.region;
+    onProviderChange();   // 依据服务商刷新模型候选与显隐
+    if (c.base_url) document.getElementById('base_url').value = c.base_url;
+    if (c.model) document.getElementById('model').value = c.model;
+    if (c.host_model) document.getElementById('host_model').value = c.host_model;
+    if (msg) {
+      msg.className = 'ok';
+      msg.textContent = '✅ 已检测到已保存的配置（Key 已隐藏；只改模型可留空密钥直接保存）';
+    }
+  } catch (e) {
+    console.warn('[Setup] 当前配置读取失败，按默认表单显示', e);
+  }
+}
+
+// 页面初始化
+(async function init() {
+  await loadCatalog();
+  await loadCurrentConfig();
+})();
+</script>
+</body>
+</html>)HTML";
+
+// ===================== 请求处理 =====================
 void HttpServer::handle_client(unsigned long long fd) {
     SOCKET s = (SOCKET)fd;
 
-    // 1) request line
+    // 1) 请求行
     std::string req_line = read_line(s);
     if (req_line.empty()) { closesocket(s); return; }
 
@@ -243,8 +479,8 @@ void HttpServer::handle_client(unsigned long long fd) {
         }
     }
 
-    // 4) routing
-    // /v1 - modern frontend API (streaming handlers write and close the socket themselves)
+    // 4) 路由
+    // ---------- /v1 新版前端 API（流式响应会自行写完并关闭 socket） ----------
     if (v1_handle((unsigned long long)s, method, path, headers, body)) {
         closesocket(s);
         return;
@@ -263,14 +499,13 @@ void HttpServer::handle_client(unsigned long long fd) {
         std::string base_url = json_get_str(body, "base_url");
         std::string region = json_get_str(body, "region");
         std::string model = json_get_str(body, "model");
-        std::string host_model = json_get_str(body, "host_model");   // optional host model
+        std::string host_model = json_get_str(body, "host_model");   // 可选：群聊主持人模型
 
         provider = normalize_provider(provider);
         if (region.empty()) region = "cn";
-        if (model.empty())  model = default_model_for(provider);   // provider default
+        if (model.empty())  model = default_model_for(provider);   // 按所选厂商补默认模型
 
-        // Allow changing only the model / provider without retyping the key:
-        // an empty key field means "reuse the saved key".
+        // 允许只改模型/服务商而不重新输入 Key：表单留空时沿用已保存的 Key
         Config prev;
         ConfigStatus prev_st = ConfigStatus::NoFile;
         bool has_prev = load_config_ex(prev, prev_st);
@@ -282,17 +517,17 @@ void HttpServer::handle_client(unsigned long long fd) {
         if (host_model.empty() && has_prev) host_model = prev.host_model;
 
         log_http("POST /setup/save  (provider=" + provider + ", model=" + model
-            + (reused_key ? ", reusing the saved key" : "") + ")");
+            + (reused_key ? ", 沿用已保存的 Key" : "") + ")");
 
         if (key.empty()) {
-            resp_body = std::string("{\"ok\":false,\"error\":\"API key is empty")
-                + " (settings.dat: " + config_status_name(prev_st) + ")\"}";
+            resp_body = std::string("{\"ok\":false,\"error\":\"尚未填写 API Key")
+                + "（settings.dat: " + config_status_name(prev_st) + "）\"}";
         }
         else if (model.empty()) {
-            resp_body = "{\"ok\":false,\"error\":\"Please fill in a model name\"}";
+            resp_body = "{\"ok\":false,\"error\":\"请填写模型名称\"}";
         }
         else {
-            // Skip the network round-trip when only saving unchanged settings.
+            // 沿用旧 Key 且其它参数没变时跳过联网验证，避免每次改设置都多打一次 API
             bool unchanged = reused_key && has_prev
                 && prev.provider == provider && prev.base_url == base_url
                 && prev.model == model && prev.region == region;
@@ -308,19 +543,19 @@ void HttpServer::handle_client(unsigned long long fd) {
                 c.host_model = host_model;
                 if (save_config(c)) {
                     resp_body = "{\"ok\":true}";
-                    log_http(std::string("Configuration saved") + (reused_key ? " (reused key)" : ""));
+                    log_http(std::string("✅ 配置已保存") + (reused_key ? "（沿用原 Key）" : ""));
                 }
                 else {
-                    resp_body = "{\"ok\":false,\"error\":\"Failed to write the file (read-back verification failed; check folder permissions or antivirus)\"}";
+                    resp_body = "{\"ok\":false,\"error\":\"写入文件失败（写后校验未通过，请检查目录权限或杀软拦截）\"}";
                 }
             }
             else {
                 resp_body = "{\"ok\":false,\"error\":\"" + json_escape(err) + "\"}";
-                log_http("Verification failed: " + err);
+                log_http("❌ 验证失败: " + err);
             }
         }
     }
-    // ---------- /chat (POST, legacy route) ----------
+    // ---------- /chat (POST) ----------
     else if (method == "POST" && path == "/chat") {
         content_type = "application/json; charset=utf-8";
         if (chat_handler_) {
@@ -329,12 +564,12 @@ void HttpServer::handle_client(unsigned long long fd) {
             }
             catch (const std::exception& e) {
                 status = 500;
-                resp_body = std::string("{\"reply\":\"Server error: ")
+                resp_body = std::string("{\"reply\":\"服务器错误: ")
                     + json_escape(e.what()) + "\",\"mood\":null}";
             }
         }
         else {
-            resp_body = "{\"reply\":\"(chat handler is not set)\",\"mood\":null}";
+            resp_body = "{\"reply\":\"(chat handler 未设置)\",\"mood\":null}";
         }
     }
     // ---------- /setup (GET) ----------
@@ -347,7 +582,7 @@ void HttpServer::handle_client(unsigned long long fd) {
         resp_body = build_models_json();
         content_type = "application/json; charset=utf-8";
     }
-    // ---------- /setup/config (GET): non-sensitive config echo for form prefill ----------
+    // ---------- /setup/config (GET)：回显非敏感配置，供配置页回填 ----------
     else if (method == "GET" && path == "/setup/config") {
         content_type = "application/json; charset=utf-8";
         Config cfg;
@@ -360,13 +595,12 @@ void HttpServer::handle_client(unsigned long long fd) {
                 + "\",\"host_model\":\"" + json_escape(cfg.host_model) + "\"}";
         }
         else {
-            // Tell the frontend whether the file is missing or corrupted, so the
-            // user does not keep retyping a key that was already saved.
+            // 明确告诉前端是"没有文件"还是"文件坏了"，避免用户反复填 Key
             resp_body = std::string("{\"ok\":false,\"has_key\":false,\"status\":\"")
                 + config_status_name(st) + "\"}";
         }
     }
-    // ---------- static files (GET) ----------
+    // ---------- 静态文件 (GET) ----------
     else if (method == "GET") {
         std::string file_path = path;
         if (file_path == "/" || file_path.empty()) file_path = "/index.html";
@@ -376,7 +610,7 @@ void HttpServer::handle_client(unsigned long long fd) {
 
         std::string decoded = url_decode(file_path);
 
-        // Directory traversal guard.
+        // 防目录穿越
         if (decoded.find("..") != std::string::npos) {
             status = 403;
             resp_body = "Forbidden";
@@ -400,14 +634,14 @@ void HttpServer::handle_client(unsigned long long fd) {
     else if (method == "OPTIONS") {
         status = 204;
     }
-    // ---------- anything else ----------
+    // ---------- 其他 ----------
     else {
         status = 405;
         resp_body = "Method Not Allowed";
         content_type = "text/plain";
     }
 
-    // 5) build the response
+    // 5) 组装响应
     std::ostringstream resp;
     resp << "HTTP/1.1 " << status << " ";
     switch (status) {
@@ -425,7 +659,6 @@ void HttpServer::handle_client(unsigned long long fd) {
     if (!content_type.empty())
         resp << "Content-Type: " << content_type << "\r\n";
     resp << "Content-Length: " << resp_body.size() << "\r\n";
-    resp << "Content-Language: en\r\n";
     resp << "Access-Control-Allow-Origin: *\r\n";
     resp << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n";
     resp << "Access-Control-Allow-Headers: Content-Type, Authorization\r\n";
