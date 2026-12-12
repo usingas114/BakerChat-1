@@ -12,6 +12,8 @@
 
 #pragma comment(lib, "bcrypt.lib")
 
+// NOTE: the passphrase and salt are part of the on-disk format. Never change
+// them, or every previously saved config/settings.dat becomes unreadable.
 static const std::string PASSPHRASE = "Agnes-AI-Workbench#LocalConfig#2026";
 static const std::string SALT = "agnes/ai/chat/workbench/v1";
 
@@ -96,7 +98,7 @@ static std::vector<unsigned char> b64_decode(const std::string& s) {
     return out;
 }
 
-// ---------- 极简 JSON ----------
+// ---------- minimal JSON helpers ----------
 static std::string json_escape(const std::string& s) {
     std::string out;
     for (char c : s) {
@@ -145,7 +147,7 @@ static std::string json_get_str(const std::string& j, const std::string& key) {
     return out;
 }
 
-// ============ 公共 API ============
+// ============ public API ============
 
 std::string get_config_path() {
     std::string base = get_exe_dir();
@@ -184,7 +186,7 @@ const char* config_status_name(ConfigStatus s) {
     }
 }
 
-// 判断文件是否存在（支持中文路径；目录不算）
+// Check that a file exists (UTF-8 path; directories do not count).
 static bool file_exists_utf8(const std::string& path) {
     int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
     if (wlen <= 0) return false;
@@ -194,7 +196,8 @@ static bool file_exists_utf8(const std::string& path) {
     return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-// 解密后的内容必须像一个配置 JSON，避免把"解出来是乱码"误判成"没有 Key"
+// Decrypted content must look like a config JSON, so "garbage that happens to
+// decrypt" is never mistaken for "the user has no key".
 static bool looks_like_config_json(const std::string& s) {
     return s.find('{') != std::string::npos && s.find("\"api_key\"") != std::string::npos;
 }
@@ -209,18 +212,19 @@ bool load_config_ex(Config& out, ConfigStatus& st) {
     const std::string path = get_config_path();
 
     if (!file_exists_utf8(path)) {
-        std::cout << "[Config] 配置文件不存在: " << path << std::endl;
+        std::cout << "[Config] Config file does not exist: " << path << std::endl;
         return false;
     }
 
     st = ConfigStatus::EmptyFile;
     std::string blob = read_file(path);
     if (blob.empty()) {
-        std::cout << "[Config] 配置文件为空: " << path << std::endl;
+        std::cout << "[Config] Config file is empty: " << path << std::endl;
         return false;
     }
 
-    // 解密失败时重读一次：可能是另一个进程刚写到一半被读到，或杀软短暂占用
+    // Retry once on decryption failure: another process may have been mid-write,
+    // or antivirus software may have held a transient lock.
     st = ConfigStatus::DecryptFailed;
     std::string json;
     for (int attempt = 0; attempt < 2; ++attempt) {
@@ -233,14 +237,14 @@ bool load_config_ex(Config& out, ConfigStatus& st) {
             Sleep(40);
             blob = read_file(path);
             if (blob.empty()) {
-                std::cout << "[Config] 配置文件读取为空（重试）: " << path << std::endl;
+                std::cout << "[Config] Config file read back empty (retry): " << path << std::endl;
                 return false;
             }
         }
     }
     if (!looks_like_config_json(json)) {
-        std::cout << "[Config] 解密失败或内容已损坏（文件存在）: " << path
-            << "  建议删除该文件后重新配置" << std::endl;
+        std::cout << "[Config] Decryption failed or content is corrupted (file exists): " << path
+            << "  Delete the file and configure again" << std::endl;
         return false;
     }
 
@@ -249,16 +253,17 @@ bool load_config_ex(Config& out, ConfigStatus& st) {
     out.base_url = json_get_str(json, "base_url");
     out.region = json_get_str(json, "region");
     out.model = json_get_str(json, "model");
-    out.host_model = json_get_str(json, "host_model");   // 可选字段，旧配置没有也正常
+    out.host_model = json_get_str(json, "host_model");   // optional; old configs may lack it
 
-    // 兼容旧配置：没有 provider 字段时默认 agnes；没有 model 时按厂商补默认
+    // Backward compatibility: empty provider defaults to the provider fallback;
+    // an empty model gets the provider default.
     out.provider = normalize_provider(out.provider);
     if (out.model.empty())  out.model = default_model_for(out.provider);
     if (out.region.empty()) out.region = "cn";
 
     if (out.api_key.empty()) {
         st = ConfigStatus::NoKey;
-        std::cout << "[Config] 配置可读，但 api_key 为空: " << path << std::endl;
+        std::cout << "[Config] Config is readable but api_key is empty: " << path << std::endl;
         return false;
     }
 
@@ -273,7 +278,7 @@ bool load_config(Config& out) {
 
 bool save_config(const Config& c) {
     std::string path = get_config_path();
-    std::cout << "[Config] 保存到: " << path << std::endl;
+    std::cout << "[Config] Saving to: " << path << std::endl;
 
     std::string provider = normalize_provider(c.provider);
     std::string model = c.model.empty() ? default_model_for(provider) : c.model;
@@ -290,18 +295,19 @@ bool save_config(const Config& c) {
     }
     ss << "}";
     std::string b64 = encrypt_to_base64(ss.str());
-    std::cout << "[Config] 加密后长度: " << b64.size() << std::endl;
+    std::cout << "[Config] Encrypted length: " << b64.size() << std::endl;
 
     bool ok = write_file(path, b64);
-    std::cout << "[Config] 写入结果: " << (ok ? "成功" : "失败") << std::endl;
+    std::cout << "[Config] Write result: " << (ok ? "ok" : "failed") << std::endl;
 
-    // 写后回读校验：防止"看起来保存成功，实际读不出来"（磁盘/权限/杀软拦截）
+    // Read-back verification: catches "looks saved but cannot be read back"
+    // (disk / permission / antivirus interception).
     if (ok) {
         Config verify;
         ConfigStatus st = ConfigStatus::NoFile;
         if (!load_config_ex(verify, st) || verify.api_key != c.api_key) {
-            std::cout << "[Config] ⚠️ 写后校验失败（status=" << config_status_name(st)
-                << "），配置可能未真正保存" << std::endl;
+            std::cout << "[Config] WARNING: read-back verification failed (status="
+                << config_status_name(st) << "), the config may not be saved" << std::endl;
             ok = false;
         }
     }

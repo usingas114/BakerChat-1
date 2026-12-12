@@ -3,21 +3,25 @@
 
 struct Config {
     std::string api_key;
-    std::string provider;   // "agnes" / "deepseek" / "kimi" / "siliconflow" / "dashscope" / "custom"
-    std::string base_url;   // 可选，覆盖内置默认
-    std::string region;     // "cn" 或 "com"（仅 Agnes 用）
-    std::string model;      // 默认 "agnes-2.5-flash"
-    std::string host_model; // 可选：群聊主持人判定用的轻量模型（不填按厂商默认模型）
+    std::string provider;   // "openai" / "anthropic" / "gemini" / "xai" / "mistral" /
+                            // "groq" / "openrouter" / "agnes" / "deepseek" / "kimi" /
+                            // "siliconflow" / "dashscope" / "custom"
+    std::string base_url;   // optional override of the built-in endpoint
+    std::string region;     // "cn" or "com" (Agnes only)
+    std::string model;      // default: first model of the provider
+    std::string host_model; // optional lightweight model for group-chat arbitration
+                            // (empty = vendor default model)
 };
 
-// 配置读取结果：把"没有文件 / 文件为空 / 解密失败 / 没有 key / 正常"区分开，
-// 避免把它们都当成"未配置"，导致用户明明存过 Key 却被告知不存在。
+// Configuration read result: distinguishes "no file / empty file / decryption
+// failed / no key / OK" so a user who did save an API key is never told that no
+// key exists.
 enum class ConfigStatus {
-    Ok = 0,          // 读取成功且 api_key 非空
-    NoFile,          // config\settings.dat 不存在
-    EmptyFile,       // 文件存在但内容为空
-    DecryptFailed,   // 解密失败 / 内容不是合法配置（写了一半、被篡改、编码损坏）
-    NoKey,           // 能解密，但 api_key 为空
+    Ok = 0,          // loaded successfully and api_key is not empty
+    NoFile,          // config\settings.dat does not exist
+    EmptyFile,       // file exists but is empty
+    DecryptFailed,   // decryption failed / content is not a valid config
+    NoKey,           // decrypted, but api_key is empty
 };
 
 const char* config_status_name(ConfigStatus s);

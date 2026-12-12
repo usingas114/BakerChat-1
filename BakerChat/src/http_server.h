@@ -1,10 +1,11 @@
-﻿#pragma once
+#pragma once
 #include <string>
 #include <functional>
 #include <thread>
 #include <atomic>
 
-// /chat 处理回调：收到请求体 JSON，返回响应体 JSON
+// /chat handler callback: receives the request body JSON and returns the
+// response body JSON.
 using ChatHandler = std::function<std::string(const std::string& request_body)>;
 
 class HttpServer {

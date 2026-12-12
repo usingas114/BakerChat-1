@@ -361,26 +361,29 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
-# 本地开发/格式化工具（prettier 等）
+# Local dev/formatting tools (prettier etc.)
 .tools/
 
-# ---------- BakerChat 本地/隐私（勿提交） ----------
-# 运行时配置：API 密钥加密存储于此
+# ---------- BakerChat local/private files (never commit) ----------
+# Runtime config: the API key is stored encrypted here
 config/
 dist/config/
 BakerChat-release/BakerChat/config/
 
-# 安装包 / 构建产物
+# Installer / build output
 output/
 obj/
 dist/*.pdb
 dist/*.ilk
 
-# 本地格式化工具与输出
+# Local formatting tools and output
 .tools/
 _formatted/
 
-# 本地聊天数据（含对话内容，勿提交/勿打包）
+# Internationalization working directory (translation staging; not shipped)
+_i18n/
+
+# Local chat data (contains conversation content; never commit/package)
 data/
 dist/data/
 BakerChat-release/BakerChat/data/

@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <string>
@@ -8,7 +8,7 @@
 #include <cstring>
 #include <algorithm>
 
-// 获取 exe 所在目录（返回 UTF-8 编码）
+// Directory containing the executable (returned as UTF-8).
 inline std::string get_exe_dir() {
     wchar_t buf[MAX_PATH] = { 0 };
     GetModuleFileNameW(NULL, buf, MAX_PATH);
@@ -24,7 +24,7 @@ inline std::string get_exe_dir() {
     return out;
 }
 
-// 读文件到 string（支持中文路径）
+// Read a whole file into a string (UTF-8 paths are supported).
 inline std::string read_file(const std::string& path) {
     int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
     if (wlen <= 0) return "";
@@ -38,9 +38,9 @@ inline std::string read_file(const std::string& path) {
     return ss.str();
 }
 
-// 写文件（支持中文路径 + 自动创建父目录）
+// Write a file (UTF-8 paths are supported; parent directories are created).
 inline bool write_file(const std::string& path, const std::string& data) {
-    // ⭐ 先递归创建父目录
+    // Create parent directories first.
     auto pos = path.find_last_of("\\/");
     if (pos != std::string::npos) {
         std::string dir = path.substr(0, pos);
@@ -48,7 +48,7 @@ inline bool write_file(const std::string& path, const std::string& data) {
         if (wlen > 0) {
             std::wstring wdir(wlen, L'\0');
             MultiByteToWideChar(CP_UTF8, 0, dir.c_str(), -1, &wdir[0], wlen);
-            // 逐级创建
+            // Create each level in turn.
             for (size_t i = 2; i < wdir.size(); i++) {
                 if (wdir[i] == L'\\' || wdir[i] == L'/') {
                     std::wstring sub = wdir.substr(0, i);
@@ -59,7 +59,7 @@ inline bool write_file(const std::string& path, const std::string& data) {
         }
     }
 
-    // 写入文件
+    // Write the file.
     int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
     if (wlen <= 0) return false;
     std::wstring wpath(wlen, L'\0');
@@ -71,7 +71,7 @@ inline bool write_file(const std::string& path, const std::string& data) {
     return f.good();
 }
 
-// MIME 类型（按扩展名）
+// MIME type by extension.
 inline std::string mime_type(const std::string& path) {
     auto ends = [&](const char* s) {
         size_t n = strlen(s);
