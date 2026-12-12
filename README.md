@@ -1,4 +1,5 @@
 [`English`](English/README.md)
+
 # BakerChat · 
 基于《明日方舟：终末地》世界观的 AI 角色聊天应用。
 **本地运行 · API Key 加密存储 · 直连 Agnes API**
