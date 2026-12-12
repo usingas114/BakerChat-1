@@ -1,9 +1,8 @@
+[`English`](English/README.md)
 # BakerChat · 
 基于《明日方舟：终末地》世界观的 AI 角色聊天应用。
 **本地运行 · API Key 加密存储 · 直连 Agnes API**
 
-> **English Edition（英文版）**：本仓库 [`English/`](English/README.md) 目录提供完整英文版（独立源码、48 个英文提示词与发行包）。
-> 英文说明：[English/README.md](English/README.md) · [README.en.md](README.en.md)
 
 ---
 
