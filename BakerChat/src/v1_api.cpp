@@ -96,6 +96,7 @@ const CharEntry kChars[] = {
     { "saixi", "赛希" }, { "alieshi", "阿列什" }, { "chenqianyu", "陈千语" },
     { "junwei", "骏卫" }, { "lifeng", "黎风" }, { "niefeisi", "聂菲斯" },
     { "adaxier", "阿达希尔" }, { "tifuluosi", "提弗洛斯" }, { "si", "祀" },
+    { "mimino", "米米诺" }, { "xiaoke", "小刻" }, { "endministrator", "管理员" },
     { "ailisha", "艾莉莎" }, { "minghe", "明河" }, { "puqiena", "噗切娜" },
     { "masachika", "久世政近" }, { "tatsuya", "剑崎统也" }, { "yuki", "周防有希" },
     { "ayano", "君嶋绫乃" }, { "chisaki", "更科茅咲" }, { "maria", "玛利亚" },
@@ -1470,6 +1471,7 @@ void collect_import_convs(const json& pkg, std::vector<ImportedConv>& out) {
                 im.side = normalize_side(jstr(mj, "side"));
                 im.text = jstr(mj, "text");
                 im.speaker = jstr(mj, "speaker");
+                if (im.speaker.empty()) im.speaker = jstr(mj, "speakerName");
                 if (im.text.empty() && !jstr(mj, "image").empty()) im.text = "[图片]";
                 if (im.text.empty()) continue;
                 ic.messages.push_back(std::move(im));
@@ -1898,14 +1900,12 @@ void handle_messages_post(SOCKET s, const std::string& conv_id, const std::strin
 }
 
 // ---------- SSE 流式发消息 ----------
-void stream_one_member(SOCKET s, const Config& cfg, const std::string& conv_id,
-    const std::string& slug, const GenOptions& opt, bool need_separator, int& last_seq) {
+// 生成一位角色的回复并写入 SSE delta。返回累计的完整回复（空串表示上游空回复/断开）。
+std::string stream_one_member(SOCKET s, const Config& cfg, const std::string& conv_id,
+    const std::string& slug, const GenOptions& opt, int& last_seq) {
     V1Conv snap;
-    if (!snapshot_conversation(conv_id, snap)) return;
+    if (!snapshot_conversation(conv_id, snap)) return "";
 
-    if (need_separator) {
-        if (!sse_event(s, "delta", json{ {"text","\n\n"} })) throw std::runtime_error("client disconnected");
-    }
     const std::string base = get_exe_dir();
     std::string err;
     auto on_delta = [&](const std::string& piece) {
@@ -1923,13 +1923,28 @@ void stream_one_member(SOCKET s, const Config& cfg, const std::string& conv_id,
         sse_event(s, "error", json{ {"code","llm_error"}, {"message", err} });
         throw std::runtime_error("llm error");
     }
-    if (reply.empty()) return;   // 空回复：不落库，交给前端"回复内容为空"提示
+    if (reply.empty()) return "";   // 空回复：不落库，交给前端"回复内容为空"提示
     std::string speaker_name;
     if (snap.mode == "group") {
         speaker_name = slug_to_name(slug);
         if (speaker_name.empty()) speaker_name = slug;
     }
     last_seq = store_assistant_message(conv_id, reply, speaker_name);
+    return reply;
+}
+
+void send_stream_done(SOCKET s, const std::string& reply, const std::string& speaker,
+    int seq, bool done, bool silent, const std::string& stop_reason = "") {
+    json out;
+    out["reply"] = reply;
+    out["speaker"] = speaker;
+    out["done"] = done;
+    out["silent"] = silent;
+    out["seq"] = seq;
+    out["reply_seq"] = seq;
+    out["stop_reason"] = stop_reason;
+    out["usage"] = json::object();
+    sse_event(s, "done", out);
 }
 
 void handle_messages_stream(SOCKET s, const std::string& conv_id, const std::string& body) {
@@ -1942,6 +1957,7 @@ void handle_messages_stream(SOCKET s, const std::string& conv_id, const std::str
     const std::string text = jstr(req, "text");
     const std::string speaker = jstr(req, "speaker");
     const std::string assign_speaker = jstr(req, "assign_speaker");
+    const std::vector<std::string> mentions = jstrarr(req, "mentions");
     const bool regenerate = jbool(req, "regenerate", false);
     const bool generate = jbool(req, "generate", true);
 
@@ -1981,29 +1997,44 @@ void handle_messages_stream(SOCKET s, const std::string& conv_id, const std::str
     set_nodelay(s);
     sse_headers(s);
 
+    // 重新取快照（历史里应包含刚写入的用户消息）
+    if (!snapshot_conversation(conv_id, conv)) {
+        send_stream_done(s, "", "", user_seq, true, true, "END");
+        return;
+    }
     const GenOptions opt = options_from_request(req, conv.mode == "group");
     int last_seq = user_seq;
     try {
         if (!generate) {
             // 只存消息、不生成（群聊话题写入等场景）
-            sse_event(s, "done", json{ {"reply_seq", last_seq} });
+            send_stream_done(s, "", "", last_seq, true, true, "END");
             return;
         }
         if (conv.mode == "group" && !conv.members.empty()) {
+            // 新版前端每次请求只生成一位角色，再由前端循环调用 /next:stream；
+            // 一轮总发言数由后端上限控制，done=true 时前端停止本轮。
             std::vector<std::string> cands = ai_candidates(conv);
-            size_t count = std::min<size_t>(cands.size(), (size_t)kMaxAiRepliesPerTurn);
-            bool first = true;
-            for (size_t i = 0; i < count; ++i) {
-                stream_one_member(s, cfg, conv_id, cands[i], opt, !first, last_seq);
-                first = false;
-            }
-        }
-        else {
-            V1Conv snap;
-            if (!snapshot_conversation(conv_id, snap)) {
-                sse_event(s, "error", json{ {"code","no_conversation"}, {"message","会话不存在"} });
+            if (cands.empty()) {
+                send_stream_done(s, "", "", last_seq, true, true, "END");
                 return;
             }
+            std::string slug = choose_speaker(conv, assign_speaker, mentions);
+            if (slug.empty()) {
+                send_stream_done(s, "", "", last_seq, true, true, "END");
+                return;
+            }
+            std::string speaker_name = slug_to_name(slug);
+            if (speaker_name.empty()) speaker_name = slug;
+            std::string reply = stream_one_member(s, cfg, conv_id, slug, opt, last_seq);
+            V1Conv after;
+            int replies = 0;
+            if (snapshot_conversation(conv_id, after)) replies = replies_in_turn(after);
+            const int target = (int)std::min<size_t>(cands.size(), (size_t)kMaxAiRepliesPerTurn);
+            const bool done = (replies >= target) || reply.empty();
+            send_stream_done(s, reply, reply.empty() ? "" : speaker_name, last_seq, done,
+                reply.empty(), done ? "END" : "");
+        }
+        else {
             auto on_delta = [&](const std::string& piece) {
                 if (piece.empty()) return;
                 if (!sse_event(s, "delta", json{ {"text", piece} })) {
@@ -2011,16 +2042,16 @@ void handle_messages_stream(SOCKET s, const std::string& conv_id, const std::str
                 }
             };
             std::string err;
-            std::string reply = run_llm(cfg, snap, character_prompt(get_exe_dir(),
-                snap.character_id, false), opt, on_delta, err);
+            std::string reply = run_llm(cfg, conv, character_prompt(get_exe_dir(),
+                conv.character_id, false), opt, on_delta, err);
             if (err == "客户端断开") return;
             if (!err.empty()) {
                 sse_event(s, "error", json{ {"code","llm_error"}, {"message", err} });
                 return;
             }
             if (!reply.empty()) last_seq = store_assistant_message(conv_id, reply, "");
+            send_stream_done(s, reply, "", last_seq, true, reply.empty(), "END");
         }
-        sse_event(s, "done", json{ {"reply_seq", last_seq} });
     }
     catch (const std::exception& e) {
         if (std::string(e.what()) != "client disconnected") {
@@ -2225,6 +2256,132 @@ void handle_next(SOCKET s, const std::string& conv_id, const std::string& body) 
     out["usage"] = json::object();
     out["host_mode"] = host_mode;
     send_json(s, 200, out);
+}
+
+// ---------- 群聊下一位发言（SSE 版：/next:stream） ----------
+void handle_next_stream(SOCKET s, const std::string& conv_id, const std::string& body) {
+    json req;
+    if (!parse_body(body, req)) {
+        send_error(s, 400, "bad_request", "请求体不是合法 JSON");
+        return;
+    }
+    const std::string speaker_hint = jstr(req, "speaker");
+    const std::string assign_hint = jstr(req, "assign_speaker");
+    const std::vector<std::string> mentions = jstrarr(req, "mentions");
+
+    V1Conv conv;
+    if (!snapshot_conversation(conv_id, conv)) {
+        send_error(s, 404, "no_conversation", "会话不存在");
+        return;
+    }
+    const std::vector<std::string> cands = ai_candidates(conv);
+    if (cands.empty()) {
+        send_next_end(s, "no_candidates");
+        return;
+    }
+    const int done_replies = replies_in_turn(conv);
+    const int target = (int)std::min<size_t>(cands.size(), (size_t)kMaxAiRepliesPerTurn);
+    if (done_replies >= target) {
+        send_next_end(s, "cap");
+        return;
+    }
+
+    auto find_cand = [&](const std::string& raw) -> std::string {
+        const std::string t = trim_ws(raw);
+        if (t.empty()) return "";
+        const std::string want = normalize_character(t);
+        for (const auto& c : cands) if (c == want) return c;
+        for (const auto& c : cands) {
+            std::string n = slug_to_name(c);
+            if (!n.empty() && n == t) return c;
+        }
+        return "";
+    };
+
+    std::string chosen;
+    std::string host_mode;
+    std::string v = find_cand(assign_hint);
+    if (v.empty()) v = find_cand(speaker_hint);
+    if (!v.empty()) {
+        chosen = v;
+        host_mode = "assign";
+    }
+    if (chosen.empty()) {
+        for (const auto& m : mentions) {
+            v = find_cand(m);
+            if (!v.empty()) { chosen = v; host_mode = "mentions"; break; }
+        }
+    }
+    if (chosen.empty() && cands.size() == 1) {
+        chosen = cands[0];
+        host_mode = "single";
+    }
+
+    Config cfg;
+    if (!load_ready_config(cfg)) {
+        send_error(s, 502, "no_api_key", no_key_message());
+        return;
+    }
+
+    if (chosen.empty()) {
+        const long long turn = current_turn_seq(conv);
+        const bool use_host = (conv.speak_mode == "smart" || conv.speak_mode == "weighted"
+            || conv.speak_mode.empty());
+        if (use_host) {
+            if (host_circuit_open(conv.id, turn)) {
+                chosen = rotate_speaker(conv, cands);
+                host_mode = "rotate_circuit";
+            }
+            else {
+                std::string host_err;
+                HostDecision d = call_host_judge(cfg, conv, cands, host_err);
+                if (d.kind == HostDecision::Next && !d.slug.empty()) {
+                    chosen = d.slug;
+                    host_mode = "llm";
+                }
+                else if (d.kind == HostDecision::End) {
+                    send_next_end(s, "llm_end");
+                    return;
+                }
+                else {
+                    std::cout << "[v1] 主持人判定失败，回退轮转: " << host_err << std::endl;
+                    host_mark_failed(conv.id, turn);
+                    chosen = rotate_speaker(conv, cands);
+                    host_mode = "rotate_fallback";
+                }
+            }
+        }
+        else {
+            chosen = rotate_speaker(conv, cands);
+            host_mode = "rotate";
+        }
+        if (chosen.empty()) {
+            send_next_end(s, "rotate_empty");
+            return;
+        }
+    }
+
+    std::string speaker_name = slug_to_name(chosen);
+    if (speaker_name.empty()) speaker_name = chosen;
+    const GenOptions opt = options_from_request(req, true);
+
+    set_nodelay(s);
+    sse_headers(s);
+    int last_seq = 0;
+    std::string reply;
+    try {
+        reply = stream_one_member(s, cfg, conv_id, chosen, opt, last_seq);
+    }
+    catch (const std::exception& e) {
+        if (std::string(e.what()) != "client disconnected") {
+            std::cout << "[v1] /next:stream 中断: " << e.what() << std::endl;
+        }
+        return;
+    }
+    const bool empty = reply.empty();
+    const bool done = (done_replies + 1 >= target) || empty;
+    send_stream_done(s, reply, empty ? "" : speaker_name, last_seq, done, empty,
+        done ? "END" : "");
 }
 
 void handle_suggestions(SOCKET s) {
@@ -2500,6 +2657,52 @@ bool v1_dispatch(SOCKET s, const std::string& method, const PathInfo& pi,
         return true;
     }
 
+    // /v1/announcement：转发上游公告；取不到时返回禁用，避免前端一直报错
+    if (n == 2 && seg[1] == "announcement" && method == "GET") {
+        static std::mutex ann_mu;
+        static json ann_cache;
+        static long long ann_cached_at = 0;
+        long long now = now_ms();
+        {
+            std::lock_guard<std::mutex> lk(ann_mu);
+            if (!ann_cache.is_null() && (now - ann_cached_at) < 10LL * 60 * 1000) {
+                send_json(s, 200, ann_cache);
+                return true;
+            }
+        }
+        json out;
+        out["enabled"] = false;
+        out["revision"] = 1;
+        out["title"] = "";
+        out["body"] = "";
+        out["align"] = "left";
+        out["updatedAt"] = "";
+        std::string up_body, up_err;
+        if (http_get_text("https://chat.peilika.beer/v1/announcement", up_body, up_err)) {
+            try {
+                json up = json::parse(up_body);
+                if (up.is_object() && up.contains("enabled") && up.contains("revision")
+                    && up.contains("title") && up.contains("body")) {
+                    out = std::move(up);
+                }
+            }
+            catch (...) { /* 上游返回异常，继续用禁用公告 */ }
+        }
+        {
+            std::lock_guard<std::mutex> lk(ann_mu);
+            ann_cache = out;
+            ann_cached_at = now_ms();
+        }
+        send_json(s, 200, out);
+        return true;
+    }
+
+    // /v1/client-version：仅原生客户端使用，本地版返回当前版本
+    if (n == 2 && seg[1] == "client-version" && method == "GET") {
+        send_json(s, 200, json{ {"version", "1.1.4"}, {"revision", 1} });
+        return true;
+    }
+
     // /v1/meta
     if (n == 2 && seg[1] == "meta" && method == "GET") {
         json caps;
@@ -2510,9 +2713,27 @@ bool v1_dispatch(SOCKET s, const std::string& method, const PathInfo& pi,
         json out;
         out["api"] = "v1";
         out["product"] = "BakerChat Local";
-        out["version"] = "1.0.0";
+        out["version"] = "1.1.4";
+        out["server_time"] = iso_time(now_ms());
         out["capabilities"] = std::move(caps);
         send_json(s, 200, out);
+        return true;
+    }
+
+    // /v1/list-preferences 与 /v1/custom-history：账号云同步接口，本地版不支持，返回空
+    if (n == 2 && seg[1] == "list-preferences" && method == "POST") {
+        send_json(s, 200, json{ {"items", json::array()} });
+        return true;
+    }
+    if (n == 2 && seg[1] == "custom-history") {
+        if (method == "GET") send_json(s, 200, json{ {"items", json::array()} });
+        else send_json(s, 200, json{ {"stored", true} });
+        return true;
+    }
+
+    // /v1/embeddings：本地版不提供内置向量服务
+    if (n == 2 && seg[1] == "embeddings" && method == "POST") {
+        send_error(s, 501, "not_implemented", "本地版不支持内置向量服务");
         return true;
     }
 
@@ -2569,10 +2790,33 @@ bool v1_dispatch(SOCKET s, const std::string& method, const PathInfo& pi,
                 handle_next(s, id, body);
                 return true;
             }
+            if (action == "next:stream" && method == "POST") {
+                handle_next_stream(s, id, body);
+                return true;
+            }
             if (action == "suggestions" && method == "POST") {
                 handle_suggestions(s);
                 return true;
             }
+        }
+        // /v1/conversations/{id}/memory/backup 与 /memory/tasks(/{kind}/retry)
+        if (n >= 5 && seg[3] == "memory") {
+            const std::string& sub = seg[4];
+            if (sub == "backup" && method == "GET") {
+                send_json(s, 200, json{ {"version", 1}, {"memory", nullptr} });
+                return true;
+            }
+            if (sub == "tasks") {
+                if (method == "GET") {
+                    send_json(s, 200, json{ {"pending", 0}, {"tasks", json::array()} });
+                }
+                else {
+                    send_json(s, 200, json{ {"ok", true} });
+                }
+                return true;
+            }
+            send_json(s, 200, json{ {"ok", true} });
+            return true;
         }
     }
 

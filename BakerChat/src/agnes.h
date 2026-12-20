@@ -56,3 +56,6 @@ bool test_llm_key(const std::string& api_key,
     const std::string& region,
     const std::string& model,
     std::string& err_out);
+
+// 简单的 HTTP(S) GET（用于读取应用内公告等只读小接口）
+bool http_get_text(const std::string& url, std::string& body_out, std::string& err_out);

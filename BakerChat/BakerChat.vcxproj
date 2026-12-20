@@ -84,6 +84,7 @@
     <ClCompile Include="src\v1_api.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="resource.h" />
     <ClInclude Include="src\http_server.h" />
     <ClInclude Include="src\agnes.h" />
     <ClInclude Include="src\config.h" />
@@ -91,6 +92,19 @@
     <ClInclude Include="src\json.hpp" />
     <ClInclude Include="src\models.h" />
     <ClInclude Include="src\v1_api.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="BakerChat.rc" />
+  </ItemGroup>
+  <ItemGroup>
+    <Image Include="..\icon.ico\本地版_black-128x128.ico" />
+    <Image Include="..\icon.ico\本地版_black-16x16.ico" />
+    <Image Include="..\icon.ico\本地版_black-192x192.ico" />
+    <Image Include="..\icon.ico\本地版_black-256x256.ico" />
+    <Image Include="..\icon.ico\本地版_black-32x32.ico" />
+    <Image Include="..\icon.ico\本地版_black-48x48.ico" />
+    <Image Include="..\icon.ico\本地版_black-512x512.ico" />
+    <Image Include="..\icon.ico\本地版_black-64x64.ico" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

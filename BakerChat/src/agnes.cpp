@@ -542,3 +542,106 @@ bool test_llm_key(const std::string& api_key,
     std::string resp = call_llm(messages, api_key, provider, base_url, region, test_model, err_out);
     return !resp.empty();
 }
+
+// ---------- 只读 HTTP(S) GET ----------
+bool http_get_text(const std::string& url, std::string& body_out, std::string& err_out)
+{
+    body_out.clear();
+    err_out.clear();
+
+    std::string u = url;
+    bool secure = true;
+    if (u.rfind("https://", 0) == 0) u = u.substr(8);
+    else if (u.rfind("http://", 0) == 0) { secure = false; u = u.substr(7); }
+    else { err_out = "仅支持 http/https 地址"; return false; }
+
+    std::string hostport = u;
+    std::string path = "/";
+    auto slash = u.find('/');
+    if (slash != std::string::npos) {
+        hostport = u.substr(0, slash);
+        path = u.substr(slash);
+    }
+    int port = secure ? 443 : 80;
+    auto colon = hostport.rfind(':');
+    if (colon != std::string::npos && colon + 1 < hostport.size()) {
+        bool digits = true;
+        for (size_t i = colon + 1; i < hostport.size(); ++i) {
+            if (hostport[i] < '0' || hostport[i] > '9') { digits = false; break; }
+        }
+        if (digits) {
+            port = std::atoi(hostport.c_str() + colon + 1);
+            hostport = hostport.substr(0, colon);
+        }
+    }
+
+    HINTERNET hSession = WinHttpOpen(L"BakerChat/1.0",
+        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) { err_out = "WinHttpOpen 失败"; return false; }
+    WinHttpSetTimeouts(hSession, 2500, 2500, 3000, 3000);
+
+    HINTERNET hConnect = WinHttpConnect(hSession, u2w(hostport).c_str(),
+        (INTERNET_PORT)port, 0);
+    if (!hConnect) {
+        WinHttpCloseHandle(hSession);
+        err_out = "WinHttpConnect 失败";
+        return false;
+    }
+
+    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", u2w(path).c_str(),
+        nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+        secure ? WINHTTP_FLAG_SECURE : 0);
+    if (!hRequest) {
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        err_out = "WinHttpOpenRequest 失败";
+        return false;
+    }
+
+    BOOL ok = WinHttpSendRequest(hRequest,
+        WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+        WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+    if (!ok) {
+        err_out = "WinHttpSendRequest 失败 err=" + std::to_string(GetLastError());
+        WinHttpCloseHandle(hRequest);
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        return false;
+    }
+    ok = WinHttpReceiveResponse(hRequest, nullptr);
+    if (!ok) {
+        err_out = "WinHttpReceiveResponse 失败";
+        WinHttpCloseHandle(hRequest);
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        return false;
+    }
+
+    DWORD status = 0, sz = sizeof(status);
+    WinHttpQueryHeaders(hRequest,
+        WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz, WINHTTP_NO_HEADER_INDEX);
+
+    DWORD avail = 0;
+    do {
+        avail = 0;
+        if (!WinHttpQueryDataAvailable(hRequest, &avail)) break;
+        if (avail == 0) break;
+        std::vector<char> buf(avail);
+        DWORD read = 0;
+        if (!WinHttpReadData(hRequest, buf.data(), avail, &read) || read == 0) break;
+        body_out.append(buf.data(), read);
+    } while (avail > 0);
+
+    WinHttpCloseHandle(hRequest);
+    WinHttpCloseHandle(hConnect);
+    WinHttpCloseHandle(hSession);
+
+    if (status != 200) {
+        err_out = "HTTP " + std::to_string(status);
+        body_out.clear();
+        return false;
+    }
+    return true;
+}
