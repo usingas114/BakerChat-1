@@ -384,3 +384,17 @@ _formatted/
 data/
 dist/data/
 BakerChat-release/BakerChat/data/
+
+# ---------- English edition (English/) local artifacts ----------
+English/obj/
+English/_formatted/
+English/_i18n/
+English/dist/*.pdb
+English/dist/*.ilk
+English/dist/config/
+English/dist/data/
+English/BakerChat-release/BakerChat/config/
+English/BakerChat-release/BakerChat/data/
+
+# ---------- local translation working directory (never commit) ----------
+_i18n/

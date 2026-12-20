@@ -1,15 +1,28 @@
-# BakerChat · 本地版
+[`English`](English/README.md)
 
+# BakerChat · 
 基于《明日方舟：终末地》世界观的 AI 角色聊天应用。
 **本地运行 · API Key 加密存储 · 直连 Agnes API**
+
 
 ---
 
 ## 快速开始
 
 ### 1. 获取 API Key
+访问您的模型提供商的API开放平台，**注册/登录** 您的账号，获取API key（API密钥），本产品内置支持的API平台如下：
+| 模型提供商 | API开发平台网址 | 默认模型 |
+| --- | --- | --- |
+| deepseek | https://platform.deepseek.com/ | deepseek-flash |
+| Agnes | https://www.agnes-ai.cn/（国内站） | agnes-2.5-flash（免费模型）|
+| Kimi (Moonshot) | https://platform.kimi.ai/ | kimi-k3.1-pro |
+| 硅基流动 |https://cloud.siliconflow.cn/（国内站） |deepseek-ai/DeepSeek-V4.1-Flash |
+| 通义千问 (DashScope) | https://www.aliyun.com/product/bailian | qwen-plus |
+| 自定义（OpenAI 兼容） |需自行提供 |需自行提供|
 
-访问 [api.agnes-ai.cn](https://api.agnes-ai.cn/)或您的API网址 注册账号，获取 API 密钥（`sk-` 开头）。
+
+用户下载本产品将自行提供模型所消耗费用，本产品将不进行二次收费
+
 
 ### 2. 运行
 
@@ -56,6 +69,21 @@ BakerChat/
 └── config/                配置目录（首次运行自动创建）
     └── settings.dat       加密的 API Key
 ```
+
+### 英文版目录（English Edition）
+
+仓库根目录的 [`English/`](English/README.md) 是完整自包含的英文版：
+
+```
+English/
+├── BakerChat/             英文版源码（C++ 后端 + 48 个英文提示词）
+├── dist/                  英文版构建产物（BakerChat.exe + web/ + prompts/）
+├── BakerChat-release/     英文版发行包（含 BakerChat.zip）
+├── BakerChat.sln / BakerChat.iss / pack.bat / pacong.spec / LICENSE
+└── README.md              英文版说明
+```
+
+英文版说明：[English/README.md](English/README.md)；英文仓库说明：[README.en.md](README.en.md)。
 
 ---
 

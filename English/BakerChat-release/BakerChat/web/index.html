@@ -1,0 +1,689 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- Local edition: the in-app notice / splash prompt is shown only once on first launch; afterwards the notice endpoint is never requested
+         (the app silently skips notice read failures, so here the request is rejected outright) -->
+    <script>
+      (function () {
+        try {
+          var KEY = 'baker-announcement-shown-v1';
+          if (!localStorage.getItem(KEY)) {
+            localStorage.setItem(KEY, '1');   // First launch: allow it, fetch and show normally
+            return;
+          }
+          var orig = window.fetch;
+          window.fetch = function (input, init) {
+            var url = typeof input === 'string' ? input : (input && input.url) || '';
+            if (url.indexOf('notice.peilika.beer') >= 0) {
+              return Promise.reject(new TypeError('announcement disabled'));
+            }
+            return orig.apply(this, arguments);
+          };
+        } catch (e) { /* ignore: must not break the main flow */ }
+      })();
+    </script>
+    <!-- viewport-fit=cover enables env(safe-area-inset-*); interactive-widget=resizes-content
+         works with the APK's adjustResize so the keyboard does not cover the input box. resizes-visual is deliberately not used:
+         it keeps the layout viewport full height and fights adjustResize (the keyboard covers the input or the page shifts up). -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
+    <title>//BAKER/Chat</title>
+    <link rel="icon" type="image/webp" href="./favicon-black.webp" media="(prefers-color-scheme: light)" />
+    <link rel="icon" type="image/webp" href="./favicon-white.webp" media="(prefers-color-scheme: dark)" />
+    <!-- Fonts are deliberately not preloaded: the 4.12 MB woff2 would crowd out the first paint; @font-face already uses font-display: swap,
+         text renders in a system font first and is replaced when ready. main.ts only pre-warms after mount. -->
+    <!-- Styles for the boot layer and boot-error page are inlined here: before Vue mounts the built CSS is not active,
+         so everything uses plain CSS + system fonts + one inline script and depends on no build output.
+         The boot layer deliberately lives outside #app: app.mount() only replaces #app, and the boot layer must survive until the yellow wipe finishes, then remove itself. -->
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        height: 100%;
+        background: #141414;
+      }
+
+      #app {
+        height: 100%;
+      }
+
+      /* ---- Boot layer (layout taken from the Endfield official site loading screen) ----
+         --u is the layout base unit (horizontal scales from 2560x1440, vertical from 1080x1920), written by the inline script;
+         --p is the progress percentage. Image URLs are injected at runtime in the script too (the build never rewrites them). */
+      .boot {
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        z-index: 99999;
+        overflow: hidden;
+        background-color: #141414;
+        background-image: var(--boot-bg-img, none);
+        background-size: cover;
+        background-position: 50%;
+        background-repeat: no-repeat;
+        color: #fff;
+        font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+          "Helvetica Neue", Arial, "Microsoft YaHei", sans-serif;
+        -webkit-font-smoothing: antialiased;
+        /* The boot layer is only visuals: it does not block clicks, and the UI beneath is already usable during the yellow wipe */
+        pointer-events: none;
+      }
+
+      .boot--fadeout {
+        opacity: 0;
+        transition: opacity 0.5s ease;
+      }
+
+      /* Character name plate (512x512 transparent portrait) */
+      .boot__plate {
+        position: absolute;
+        left: 64.453125%;
+        top: calc(var(--u) * 27.625);
+        width: calc(var(--u) * 16.5);
+        height: calc(var(--u) * 16.75);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .boot__plate-img {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        user-select: none;
+        -webkit-user-drag: none;
+      }
+
+      /* Mark group + divider + ultimate voice line */
+      .boot__deco {
+        position: absolute;
+        left: 64.453125%;
+        top: calc(var(--u) * 59.375);
+        white-space: nowrap;
+      }
+
+      .boot__mark {
+        width: calc(var(--u) * 8.8125);
+        height: calc(var(--u) * 4);
+        margin-left: calc(var(--u) * -0.5);
+        background-size: 100% 100%;
+        background-repeat: no-repeat;
+        background-position: 50%;
+      }
+
+      .boot__divider {
+        width: calc(var(--u) * 70);
+        height: 2px;
+        margin-top: calc(var(--u) * 1.25);
+        margin-left: calc(var(--u) * -21.625);
+        margin-bottom: calc(var(--u) * 1);
+        background-image: linear-gradient(
+          90deg,
+          rgba(255, 255, 255, 0) 0,
+          rgba(255, 255, 255, 0.1) 50%,
+          rgba(255, 255, 255, 0) 100%
+        );
+      }
+
+      .boot__line {
+        margin: 0;
+        font-size: max(13px, calc(var(--u) * 1.6));
+        font-weight: 500;
+        letter-spacing: 0.04em;
+        line-height: 1.35;
+        color: #fff;
+        animation: boot-line-in 0.24s cubic-bezier(0.2, 0.7, 0.1, 1) both;
+      }
+
+      .boot__triangles {
+        position: absolute;
+        left: calc(var(--u) * -3.375);
+        top: calc(var(--u) * 1.5);
+        width: calc(var(--u) * 1.4375);
+        height: calc(var(--u) * 1.3125);
+        background-size: 100% 100%;
+        background-repeat: no-repeat;
+      }
+
+      /* Progress: vertical bar + percentage pinned to the bar tip */
+      .boot__progress {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: calc(var(--u) * 1.25);
+        height: 100%;
+      }
+
+      .boot__bar {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: var(--p, 0%);
+        background-color: #fffa00;
+      }
+
+      .boot__ptext {
+        position: absolute;
+        left: calc(var(--u) * 3.125);
+        top: var(--p, 0%);
+        height: 0;
+      }
+
+      .boot__value {
+        position: absolute;
+        left: 0;
+        bottom: calc(var(--u) * 1.625);
+        display: flex;
+        align-items: baseline;
+        color: #fffa00;
+        line-height: 1;
+      }
+
+      /* The small yellow tick block above the number */
+      .boot__value::before {
+        content: "";
+        position: absolute;
+        left: 0;
+        bottom: 100%;
+        width: calc(var(--u) * 0.5);
+        height: calc(var(--u) * 1.875);
+        margin-bottom: calc(var(--u) * 0.25);
+        background-color: #fffa00;
+        border-radius: calc(var(--u) * 0.25);
+      }
+
+      .boot__num {
+        font-size: calc(var(--u) * 4.375);
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .boot__sym {
+        font-size: calc(var(--u) * 3.25);
+      }
+
+      .boot__updating {
+        position: absolute;
+        left: 0;
+        top: calc(var(--u) * -0.5);
+        color: #666;
+        font-size: 12px;
+        line-height: 1.2;
+        white-space: nowrap;
+      }
+
+      /* Two small gray vertical blocks above */
+      .boot__updating::before {
+        content: "";
+        display: block;
+        width: calc(var(--u) * 1.25);
+        height: calc(var(--u) * 0.5);
+        margin-bottom: 2px;
+        background-image: linear-gradient(
+          90deg,
+          #666 0 35%,
+          transparent 35% 65%,
+          #666 65% 100%
+        );
+      }
+
+      /* Exit yellow wipe */
+      .boot__wipe {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        background-color: #fffa00;
+        transform: scaleX(0);
+        transform-origin: left;
+      }
+
+      .boot--wipe .boot__wipe {
+        animation: boot-wipe 0.6s cubic-bezier(1, 0, 0.7, 1) both;
+      }
+
+      @keyframes boot-wipe {
+        from {
+          transform: scaleX(0);
+        }
+        to {
+          transform: scaleX(1);
+        }
+      }
+
+      @keyframes boot-line-in {
+        from {
+          opacity: 0;
+          transform: translateY(3px);
+        }
+        to {
+          opacity: 1;
+          transform: none;
+        }
+      }
+
+      /* ---- Portrait orientation ---- */
+      @media (orientation: portrait) {
+        .boot__plate {
+          left: 50%;
+          top: calc(var(--u) * 50);
+          transform: translate(-50%, -50%);
+          width: calc(var(--u) * 19.3125);
+          height: calc(var(--u) * 20.9375);
+        }
+
+        .boot__deco {
+          left: calc(var(--u) * 4.625);
+          top: auto;
+          bottom: calc(var(--u) * 5.75);
+        }
+
+        /* No room for the gray mark in portrait, so the official site hides it too */
+        .boot__triangles {
+          display: none;
+        }
+
+        .boot__progress {
+          left: 0;
+          top: auto;
+          bottom: calc(var(--u) * 17.75);
+          width: 82.4074%;
+          height: calc(var(--u) * 2.5);
+        }
+
+        .boot__bar {
+          width: var(--p, 0%);
+          height: 100%;
+        }
+
+        .boot__ptext {
+          left: var(--p, 0%);
+          top: 50%;
+          height: auto;
+          transform: translateY(-50%);
+        }
+
+        .boot__value {
+          position: static;
+          bottom: auto;
+        }
+
+        .boot__value::before {
+          display: none;
+        }
+
+        .boot__num {
+          font-size: calc(var(--u) * 2.2);
+        }
+
+        .boot__sym {
+          font-size: calc(var(--u) * 1.6);
+        }
+
+        .boot__updating {
+          display: none;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .boot__line {
+          animation: none;
+        }
+
+        .boot--fadeout {
+          transition-duration: 0.3s;
+        }
+
+        .boot--wipe .boot__wipe {
+          animation-duration: 0.01s;
+        }
+      }
+
+      /* ---- Boot error page (rendered by main.ts renderBootError) ---- */
+      .boot-error {
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        box-sizing: border-box;
+        padding: 32px 24px calc(32px + env(safe-area-inset-bottom, 0px));
+        overflow: auto;
+        background: #141414;
+        color: #ededed;
+        font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+          "Helvetica Neue", Arial, "Microsoft YaHei", sans-serif;
+        text-align: center;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .boot-error__eyebrow {
+        margin: 0;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.3em;
+        margin-right: -0.3em;
+        color: #a3a3a3;
+      }
+
+      .boot-error__title {
+        margin: 0;
+        font-size: 24px;
+        font-weight: 800;
+        letter-spacing: 0.1em;
+        margin-right: -0.1em;
+        color: #ededed;
+      }
+
+      .boot-error__hint {
+        margin: 0;
+        max-width: 460px;
+        font-size: 13px;
+        line-height: 1.8;
+        color: #a3a3a3;
+      }
+
+      .boot-error__detail {
+        margin: 2px 0 0;
+        width: 100%;
+        max-width: 560px;
+        max-height: 30vh;
+        overflow: auto;
+        box-sizing: border-box;
+        padding: 12px 14px;
+        border: 1px solid rgba(237, 237, 237, 0.16);
+        background: transparent;
+        color: #a3a3a3;
+        font: 12px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        white-space: pre-wrap;
+        word-break: break-word;
+        text-align: left;
+      }
+
+      /* Cut corner = clickable: bottom-right corner is missing; right-angled blocks are never clickable */
+      .boot-error__retry {
+        position: relative;
+        margin-top: 6px;
+        padding: 10px 30px;
+        border: 1px solid #ededed;
+        background-color: transparent;
+        background-image: linear-gradient(#fffa00, #fffa00);
+        background-repeat: no-repeat;
+        background-position: left center;
+        background-size: 0% 100%;
+        color: #ededed;
+        font: inherit;
+        font-size: 13px;
+        font-weight: 700;
+        letter-spacing: 0.14em;
+        cursor: pointer;
+        clip-path: polygon(0 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%);
+        transition: background-size 0.28s cubic-bezier(0.7, 0, 0.2, 1), color 0.28s cubic-bezier(0.7, 0, 0.2, 1);
+        appearance: none;
+        -webkit-appearance: none;
+      }
+
+      .boot-error__retry:hover,
+      .boot-error__retry:focus-visible {
+        background-size: 100% 100%;
+        color: #161616;
+        outline: none;
+      }
+
+      @media (hover: none) {
+        /* No hover on touch: the primary button is yellow at rest with ink-colored text */
+        .boot-error__retry {
+          background-size: 100% 100%;
+          color: #161616;
+        }
+      }
+    </style>
+    <script type="module" crossorigin src="./assets/index-DOw1Z8mg.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-BnRBshcn.css">
+  </head>
+  <body>
+    <div id="app"></div>
+
+    <!-- Boot layer: pure HTML/CSS + one inline script. It is not inside #app,
+         app.mount() does not replace it; main.ts calls __bakerBoot.exit() after the yellow wipe. -->
+    <div id="boot-layer" class="boot" role="status" aria-live="polite" aria-label="Starting">
+      <div class="boot__plate">
+        <img id="boot-plate" class="boot__plate-img" alt="" decoding="async"
+             loading="eager" fetchpriority="high" />
+      </div>
+
+      <div class="boot__deco">
+        <div class="boot__mark" id="boot-mark"></div>
+        <div class="boot__divider"></div>
+        <p class="boot__line" id="boot-line"></p>
+        <div class="boot__triangles" id="boot-triangles"></div>
+      </div>
+
+      <div class="boot__progress">
+        <div class="boot__bar"></div>
+        <div class="boot__ptext">
+          <div class="boot__value">
+            <span class="boot__num" id="boot-num">0</span><span class="boot__sym">%</span>
+          </div>
+          <div class="boot__updating">Updating...</div>
+        </div>
+      </div>
+
+      <div class="boot__wipe"></div>
+    </div>
+
+    <script>
+      // Boot layer driver: random character plate + an ultimate line every two seconds + fake progress bar + exit.
+      // Must be a plain inline script (not a module): it has to run before the main bundle downloads.
+      (function () {
+        'use strict'
+
+        /** Character name -> ultimate voice lines; keys map 1:1 to public/splash/portraits/<name>.webp */
+        var VOICE = {"Perlica":["Annihilation coordinates, authorization seven!","Target locked, open fire!","Dijiang, clear the area!"],"Chen_Qianyu":["Break what must break!","Sever what must sever!","Discard what must be discarded!"],"Wulfgard":["Not one prey left!","Tear them apart!","Pack, hunt them down!"],"Arclight":["Nowhere to run.","Born of the storm.","Instant arrival."],"Ember":["Flame of the oath!","I shall illuminate!","Light endures here!"],"Xaihi":["Logic is not meant to comfort.","Purge this dissonance!","Count their sins."],"Aviana":["Don't call me gentle!","This is a death notice!","Strike, tremble and fall!"],"Gilberta":["The world flips!","Feel the earth's power!","Fall beneath gravity!"],"Snowshine":["Bitter winds!","Shield of ice!","Stop before the frost!"],"Lifeng":["Guess which hand!","Break the karma, subdue all evil!","Wrath made manifest, break!"],"Laevatain":["Flames, light the dusk!","Burn the darkness!","Your end has come!"],"Yifeng":["Come on, let's dance!","Feel my 'overloaded passion'!","Here's a fireworks show for you!"],"Dapan":["High heat, quick stir!","Taste my cooking!","Take that, picky eater!"],"Qiuli":["Watch my signal!","The fireworks start now!","Decisive action plan-"],"Kaqier":["I'll take care of you!","You're not getting past!","Get out of the way!"],"Estella":["Sonic boom... barrage!","Converge... release!","Freeze the sound!"],"Fluorite":["Lived long enough, haven't you?","This will be a bit loud.","Still thinking of running?"],"Antal":["Go, key to victory.","Amplification circuit, start.","Powering up."],"Alesh":["Bite!","You're the bait!","Go have a feast!"],"Ardelia":["Mr. Dolly, lend a hand!","Mr. Dolly, don't run too far.","Mr. Dolly, go easy."],"Bieli":["Maximum power, start!","This is the endpoint!","Please, please say goodbye to the world!"],"Junwei":["Hear my command!","March with me!","Shield guards! Form ranks!"],"Tangtang":["I see you...","This move is called, stop right there!","Drift away with the tide!"],"Rossi":["Seethe, blood of the pack!","I am the blade incarnate!","Spirit of the pack, be with me."],"Zhuang_Fangyi":["Thunder silent, lightning rains.","Rain and thunder together, all things grow.","Blue skies above, dark clouds swept clean."],"Mifer":["I'm flipping the table!","All of you... under arrest!","You had your chance!"],"Jue":["Wax and wane, I am the formation!","Heaven, earth, man: I hold the world between.","Level the mountains, calm the storm!"],"Camille":["Crimson rain...","Fall into eternal night.","Sins, burn at last."],"Tiflos":["Coward, I'll pin you down.","You can't leave my sight.","You should fear me."],"Lino":["I'll light up every heart!","Witness the starlight's shine!","Bring brilliance to the world!"],"Minghe":["Pillow the sword and head north, all creation as my guest!","Light floods the wilds, all sounds return to one!","Heaven and earth as my scabbard, night mirrors the star stream!"],"Si":["Windless waves rise, seas boil and mountains shake!","Sword as brush, the stars turn!","Mountains and rivers as ink, a work of gods!"],"Puqiena":["Hmph, apologies are too late!","Hehe, big bad thing! 'Goodbye!'","Have something tasty too!"],"Ceobe":["Try this!","Everyone out!","Send them all flying!"]}
+        var NAMES = Object.keys(VOICE)
+
+        var layer = document.getElementById('boot-layer')
+        if (!layer) return
+
+        var base = document.baseURI
+
+        // Layout base unit: horizontal scales from 2560x1440, vertical from 1080x1920 (same algorithm as the official site)
+        function unit() {
+          var w = window.innerWidth
+          var h = window.innerHeight
+          var dw = h >= w ? 1080 : 2560
+          var dh = h >= w ? 1920 : 1440
+          return 16 * Math.min(w / dw, h / dh)
+        }
+
+        function applyUnit() {
+          layer.style.setProperty('--u', unit() + 'px')
+        }
+
+        // Background: two images, landscape / portrait; also fix the decoration image URLs (runtime URLs, never rewritten by the build)
+        function applyArt() {
+          var portrait = window.innerHeight >= window.innerWidth
+            ? 'loading-bg-m.webp'
+            : 'loading-bg.webp'
+          layer.style.setProperty('--boot-bg-img', 'url("' +
+            new URL('splash/' + portrait, base).href + '")')
+        }
+
+        applyUnit()
+        applyArt()
+        window.addEventListener('resize', function () {
+          applyUnit()
+          applyArt()
+        })
+
+        document.getElementById('boot-mark').style.backgroundImage =
+          'url("' + new URL('splash/deco.svg', base).href + '")'
+        document.getElementById('boot-triangles').style.backgroundImage =
+          'url("' + new URL('splash/triangles.svg', base).href + '")'
+
+        // ---- Random character + that character's own voice lines ----
+        /** Portrait URL for a character (runtime URL, never rewritten by the build) */
+        function portraitUrl(who) {
+          // 4.1.1: add a version param to bypass Cloudflare's 4-hour cache for /splash/portraits/*.webp
+          return new URL('splash/portraits/' + encodeURIComponent(who) + '.webp?v=411', base).href
+        }
+
+        var name = NAMES.length > 0 ? NAMES[Math.floor(Math.random() * NAMES.length)] : ''
+        var lines = VOICE[name] || []
+        var plate = document.getElementById('boot-plate')
+        if (name) {
+          plate.src = portraitUrl(name)
+          plate.alt = name
+        } else {
+          plate.remove()
+        }
+
+        /**
+         * Warm the portraits in the background after entering
+         *
+         * Each launch randomly picks one portrait; the other 32 have never been cached; when a refresh lands on an uncached
+         * character it downloads on the spot, so the card is clickable while the portrait is still popping in. Here, after entering the page body,
+         * the rest are fetched in order into the HTTP cache: serial, low priority, spaced out, never competing with
+         * the first paint for bandwidth; next refresh, whoever is picked comes straight from cache.
+         *
+         * Use fetch instead of new Image(): the former only stores bytes and never decodes, so an unused image cannot
+         * waste decode time. In data-saver mode / on 2G, skip warming entirely.
+         */
+        function warmPortraits() {
+          var conn = navigator.connection || {}
+          if (conn.saveData || /(^|-)2g$/.test(conn.effectiveType || '')) return
+          var rest = NAMES.filter(function (who) { return who !== name })
+          var at = 0
+          var opts = { cache: 'force-cache', credentials: 'same-origin' }
+          // Low priority: Chrome honors this key; other browsers just ignore it
+          opts.priority = 'low'
+          function step() {
+            if (at >= rest.length) return
+            var url = portraitUrl(rest[at++])
+            fetch(url, opts)
+              .then(function (res) { return res.ok ? res.arrayBuffer() : null })
+              .catch(function () { /* warm-up failure is fine; it will download next time */ })
+              .then(function () { window.setTimeout(step, 150) })
+          }
+          // Let the first-screen images (background / card avatars / fonts) finish first, then queue these 32
+          window.setTimeout(step, 1200)
+        }
+
+        var lineEl = document.getElementById('boot-line')
+        var lineIndex = 0
+
+        function paintLine() {
+          lineEl.textContent = lines[lineIndex] || ''
+          // Replay by remounting: remove the animation, force reflow, put it back
+          lineEl.style.animation = 'none'
+          void lineEl.offsetWidth
+          lineEl.style.animation = ''
+        }
+
+        paintLine()
+        if (lines.length > 1) {
+          window.setInterval(function () {
+            lineIndex = (lineIndex + 1) % lines.length
+            paintLine()
+          }, 2000)
+        }
+
+        // ---- Progress ----
+        // Real load progress is unavailable (main bundle download / local DB read happen later), so this is a placeholder smooth ramp:
+        // climb to 92% on an ease-out curve (fast then slow) and stop; on real mount exit()
+        // smoothly tops it up to 100 from the current value; no jump.
+        var numEl = document.getElementById('boot-num')
+        var CAP = 92
+        var startedAt = performance.now()
+        var DURATION = 1800
+        var raf = 0
+        var current = 0
+
+        /** rAF gives the frame start time, which may be earlier than performance.now() here -> clamp to 0 */
+        function progressT(now, from, span) {
+          return Math.max(0, Math.min((now - from) / span, 1))
+        }
+
+        function paint(pct) {
+          current = pct
+          layer.style.setProperty('--p', pct.toFixed(2) + '%')
+          numEl.textContent = String(Math.round(pct))
+        }
+
+        function tick(now) {
+          var t = progressT(now, startedAt, DURATION)
+          var eased = 1 - Math.pow(1 - t, 2)
+          paint(Math.min(CAP, CAP * eased))
+          if (t < 1) raf = requestAnimationFrame(tick)
+        }
+
+        paint(0)
+        raf = requestAnimationFrame(tick)
+
+        // ---- Exit: smoothly fill from current progress -> yellow wipe -> fade out -> remove -> broadcast ----
+        var leaving = false
+
+        /**
+         * Push progress from the current value to 100
+         *
+         * Previously it called paint(100) directly: on a fast load it jumped from 20% to 100% in one frame, looking like "shot to the end".
+         * Now a 750 ms curve, smooth at both ends, catches up; on slow loads it just wraps up.
+         */
+        function climbToFull(done) {
+          var from = current
+          if (from >= 99.5) {
+            paint(100)
+            done()
+            return
+          }
+          var t0 = performance.now()
+          var SPAN = 750
+          var step = function (now) {
+            var t = progressT(now, t0, SPAN)
+            var eased = t * t * (3 - 2 * t)
+            paint(from + (100 - from) * eased)
+            if (t < 1) requestAnimationFrame(step)
+            else done()
+          }
+          requestAnimationFrame(step)
+        }
+
+        function exit() {
+          if (leaving) return
+          leaving = true
+          cancelAnimationFrame(raf)
+          climbToFull(function () {
+            layer.classList.add('boot--wipe')
+            window.setTimeout(function () {
+              layer.classList.add('boot--fadeout')
+              window.setTimeout(function () {
+                layer.remove()
+                // The app only opens the notice / first-run prefs after receiving this event
+                window.dispatchEvent(new Event('baker:boot-done'))
+                // The body is usable now; only then warm the remaining portraits into the cache
+                warmPortraits()
+              }, 520)
+            }, 620)
+          })
+        }
+
+        // Fallback: never block forever if the app never mounts (4 minutes)
+        window.setTimeout(exit, 240000)
+
+        window.__bakerBoot = { exit: exit }
+      })()
+    </script>
+
+  </body>
+</html>
